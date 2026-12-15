@@ -65,7 +65,7 @@ snk-chat-flow/
 ```bash
 cd server
 cp .env.example .env
-# 零依赖本地开发可注释 .env 中的 DATABASE_URL 以自动使用 SQLite
+# 默认使用 SQLite；需要 PostgreSQL 时取消 .env 中 DATABASE_URL 的注释
 uv sync
 uv run python manage.py migrate
 uv run python manage.py runserver 0.0.0.0:9000

@@ -81,19 +81,34 @@ export function ArchivePage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{t('chatflow.archiveTitle')}</h1>
-        <p className="text-sm text-muted-foreground">{t('chatflow.archiveDesc')}</p>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight">{t('chatflow.archiveTitle')}</h1>
+        <div className="flex flex-wrap gap-1.5">
+          <Button size="sm" variant="outline" onClick={() => handleExport('json')}>
+            <Download className="mr-1 h-3.5 w-3.5" />
+            JSON
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => handleExport('markdown')}>
+            <Download className="mr-1 h-3.5 w-3.5" />
+            Markdown
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => handleExport('txt')}>
+            <Download className="mr-1 h-3.5 w-3.5" />
+            TXT
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-4">
-        <aside className="rounded-lg border bg-card p-4 space-y-2">
-          <h2 className="text-sm font-medium">会话列表（{conversations.length}）</h2>
+        <aside className="rounded-xl border bg-card p-3 space-y-1">
+          <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
+            会话（{conversations.length}）
+          </div>
           <button
             type="button"
             onClick={() => handleSelectConversation('')}
-            className={`w-full rounded px-2.5 py-1.5 text-left text-sm ${
+            className={`w-full rounded-md px-2.5 py-1.5 text-left text-sm ${
               selectedConversationId === '' ? 'bg-accent font-medium' : 'hover:bg-accent/50'
             }`}
           >
@@ -104,7 +119,7 @@ export function ArchivePage() {
               key={conv.id}
               type="button"
               onClick={() => handleSelectConversation(conv.id)}
-              className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-sm ${
+              className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm ${
                 selectedConversationId === conv.id ? 'bg-accent font-medium' : 'hover:bg-accent/50'
               }`}
             >
@@ -115,110 +130,81 @@ export function ArchivePage() {
         </aside>
 
         <section className="lg:col-span-3 space-y-4">
-          <div className="space-y-3 rounded-lg border bg-card p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-1 gap-2 min-w-[220px]">
-                <Input
-                  placeholder="搜索发送人或正文关键字…"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleApplySearch()}
-                />
-                <Button size="sm" variant="outline" onClick={handleApplySearch}>
-                  <Search className="mr-1 h-4 w-4" />
-                  检索
-                </Button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => handleExport('json')}>
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                  JSON
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => handleExport('markdown')}>
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                  Markdown
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => handleExport('txt')}>
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                  TXT
-                </Button>
-              </div>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
+            <div className="flex flex-1 gap-2 min-w-[200px]">
+              <Input
+                placeholder="搜索关键字或发送人…"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleApplySearch()}
+              />
+              <Button size="sm" variant="outline" onClick={handleApplySearch} aria-label="检索">
+                <Search className="h-4 w-4" />
+              </Button>
             </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>开始日期</span>
-                <input
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => handleDateFromChange(e.target.value)}
-                  className="rounded-md border bg-background px-2.5 py-1.5 text-sm text-foreground"
-                />
-              </label>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>结束日期</span>
-                <input
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => handleDateToChange(e.target.value)}
-                  className="rounded-md border bg-background px-2.5 py-1.5 text-sm text-foreground"
-                />
-              </label>
-              {(dateFrom || dateTo) && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setDateFrom('');
-                    setDateTo('');
-                    setPage(1);
-                  }}
-                >
-                  清空日期
-                </Button>
-              )}
-            </div>
+            <input
+              type="date"
+              aria-label="开始日期"
+              value={dateFrom}
+              onChange={(e) => handleDateFromChange(e.target.value)}
+              className="rounded-md border bg-background px-2.5 py-1.5 text-xs text-foreground"
+            />
+            <span className="text-xs text-muted-foreground">~</span>
+            <input
+              type="date"
+              aria-label="结束日期"
+              value={dateTo}
+              onChange={(e) => handleDateToChange(e.target.value)}
+              className="rounded-md border bg-background px-2.5 py-1.5 text-xs text-foreground"
+            />
+            {(dateFrom || dateTo) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setDateFrom('');
+                  setDateTo('');
+                  setPage(1);
+                }}
+              >
+                清空
+              </Button>
+            )}
           </div>
 
           {exportError && (
             <div
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+              className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
             >
               导出失败：{exportError}
             </div>
           )}
 
-          <div className="rounded-lg border bg-card p-4 space-y-2">
+          <div className="rounded-xl border bg-card">
             {messagesQuery.isLoading ? (
-              <p className="text-sm text-muted-foreground">正在加载消息…</p>
+              <p className="p-6 text-center text-sm text-muted-foreground">加载中…</p>
             ) : messages.length === 0 ? (
-              <p className="text-sm text-muted-foreground">暂无符合条件的已归档消息。</p>
+              <p className="p-8 text-center text-sm text-muted-foreground">暂无已归档消息</p>
             ) : (
-              messages.map((msg) => (
-                <div key={msg.id} className="rounded border bg-background p-3 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {msg.senderName ?? '未知发送人'}
-                      {msg.conversationTitle ? ` · ${msg.conversationTitle}` : ''}
-                    </span>
-                    <span>
-                      {msg.rawTime ?? msg.timestamp ?? '未知时间'} · {msg.sourcePath} #
-                      {msg.sourceOrdinal}
-                    </span>
+              <div className="divide-y">
+                {messages.map((msg) => (
+                  <div key={msg.id} className="px-4 py-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="font-medium text-foreground">
+                        {msg.senderName ?? '未知'}
+                        {msg.conversationTitle ? ` · ${msg.conversationTitle}` : ''}
+                      </span>
+                      <span>{msg.rawTime ?? msg.timestamp ?? ''}</span>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap">{msg.content}</p>
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap">{msg.content}</p>
-                  {msg.warnings.length > 0 && (
-                    <p className="mt-1 text-xs text-amber-600">
-                      Warnings: {msg.warnings.join(', ')}
-                    </p>
-                  )}
-                </div>
-              ))
+                ))}
+              </div>
             )}
 
             {pagination && pagination.totalPages > 1 && (
-              <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground">
+              <div className="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
                 <span>
                   第 {page} / {pagination.totalPages} 页
                 </span>

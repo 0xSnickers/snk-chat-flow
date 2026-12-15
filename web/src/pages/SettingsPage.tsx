@@ -74,17 +74,14 @@ export function SettingsPage() {
   });
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{t('chatflow.settingsTitle')}</h1>
-        <p className="text-sm text-muted-foreground">{t('chatflow.settingsDesc')}</p>
-      </div>
+    <div className="space-y-5">
+      <h1 className="text-xl font-semibold tracking-tight">{t('chatflow.settingsTitle')}</h1>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-lg border bg-card p-5 space-y-4">
-          <h2 className="font-medium">偏好与隐私配置</h2>
+        <div className="rounded-xl border bg-card p-5 space-y-4">
+          <h2 className="text-sm font-medium">偏好与隐私</h2>
           <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">日期查询时区</label>
+            <label className="text-xs text-muted-foreground">时区</label>
             <select
               value={effectiveTz}
               onChange={(e) => {
@@ -102,7 +99,7 @@ export function SettingsPage() {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">原件与归档保留期限（天）</label>
+            <label className="text-xs text-muted-foreground">保留天数</label>
             <Input
               type="number"
               min={1}
@@ -114,7 +111,7 @@ export function SettingsPage() {
               }}
             />
             {!isRetentionValid && (
-              <p className="text-xs text-destructive">请输入 1 到 3650 之间的整数天数。</p>
+              <p className="text-xs text-destructive">请输入 1 ~ 3650 之间的整数</p>
             )}
           </div>
 
@@ -127,97 +124,100 @@ export function SettingsPage() {
                 setSaveMessage('');
               }}
             />
-            <span>AI 分析默认开启 PII 脱敏</span>
+            <span>AI 分析默认脱敏</span>
           </label>
 
           {saveMutation.isError && (
             <div
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+              className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
             >
-              保存设置失败：{getErrorMessage(saveMutation.error, '请稍后重试')}
+              保存失败：{getErrorMessage(saveMutation.error, '请稍后重试')}
             </div>
           )}
 
           <div className="flex items-center gap-3">
             <Button
+              size="sm"
               disabled={saveMutation.isPending || !isRetentionValid}
               onClick={() => saveMutation.mutate()}
             >
-              <Save className="mr-2 h-4 w-4" />
-              {saveMutation.isPending ? '保存中…' : '保存设置'}
+              <Save className="mr-1.5 h-4 w-4" />
+              {saveMutation.isPending ? '保存中…' : '保存'}
             </Button>
-            {saveMessage && <span className="text-xs text-emerald-600">{saveMessage}</span>}
+            {saveMessage && <span className="text-xs text-primary">{saveMessage}</span>}
           </div>
         </div>
 
-        <div className="rounded-lg border bg-card p-5 space-y-3 text-sm">
-          <h2 className="font-medium">服务端运行时状态</h2>
+        <div className="rounded-xl border bg-card p-5 space-y-3 text-sm">
+          <h2 className="text-sm font-medium">运行状态</h2>
           {settingsQuery.isLoading ? (
-            <p className="text-muted-foreground">正在加载服务端状态…</p>
+            <p className="text-muted-foreground">加载中…</p>
           ) : settingsQuery.isError ? (
             <div
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+              className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
             >
-              加载服务端状态失败：{getErrorMessage(settingsQuery.error, '请稍后重试')}
+              加载失败：{getErrorMessage(settingsQuery.error, '请稍后重试')}
             </div>
           ) : current ? (
-            <dl className="grid grid-cols-2 gap-y-2">
-              <dt className="text-muted-foreground">AI 供应商</dt>
-              <dd className="font-mono">{current.ai.provider}</dd>
-              <dt className="text-muted-foreground">当前模型</dt>
-              <dd className="font-mono">{current.ai.modelName}</dd>
-              <dt className="text-muted-foreground">服务端 API Key</dt>
-              <dd>{current.ai.cloudKeyConfigured ? '已配置（仅服务端保存）' : '未配置（离线模式）'}</dd>
+            <dl className="grid grid-cols-2 gap-y-2.5">
+              <dt className="text-muted-foreground">AI 引擎</dt>
+              <dd className="font-mono text-xs">{current.ai.provider}</dd>
+              <dt className="text-muted-foreground">模型</dt>
+              <dd className="font-mono text-xs">{current.ai.modelName}</dd>
+              <dt className="text-muted-foreground">API Key</dt>
+              <dd className="text-xs">{current.ai.cloudKeyConfigured ? '已配置' : '未配置'}</dd>
               <dt className="text-muted-foreground">LocalSend 别名</dt>
-              <dd className="font-mono">{current.receiver.alias}</dd>
-              <dt className="text-muted-foreground">接收端口</dt>
-              <dd className="font-mono">TCP/UDP {current.receiver.localsendPort}</dd>
+              <dd className="font-mono text-xs">{current.receiver.alias}</dd>
+              <dt className="text-muted-foreground">端口</dt>
+              <dd className="font-mono text-xs">{current.receiver.localsendPort}</dd>
               <dt className="text-muted-foreground">公网上传</dt>
-              <dd>{current.receiver.publicUploadEnabled ? '已开启' : '已禁用（安全默认）'}</dd>
+              <dd className="text-xs">{current.receiver.publicUploadEnabled ? '已开启' : '已关闭'}</dd>
             </dl>
           ) : (
-            <p className="text-muted-foreground">暂无服务端状态数据。</p>
+            <p className="text-muted-foreground">暂无数据</p>
           )}
         </div>
       </div>
 
-      <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-5 space-y-3">
-        <h2 className="font-medium text-destructive">危险操作：清除当前账号全部聊天数据</h2>
-        <p className="text-xs text-muted-foreground">
-          此操作将永久删除当前账号下的所有导入任务、原件副本、会话、消息与 AI 分析报告（不会删除宿主机
-          LocalSend 原始接收目录中的文件）。请输入 <code>DELETE_ALL</code> 确认。
-        </p>
+      <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-5 space-y-3">
+        <div className="space-y-1">
+          <h2 className="text-sm font-medium text-destructive">清除全部数据</h2>
+          <p className="text-xs text-muted-foreground">
+            永久删除当前账号的导入、归档与报告（不影响 LocalSend 原文件），输入 <code>DELETE_ALL</code> 确认。
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Input
             className="max-w-xs"
-            placeholder="输入 DELETE_ALL 确认"
+            placeholder="输入 DELETE_ALL"
             value={confirmText}
             onChange={(e) => setConfirmText(e.target.value)}
           />
           <Button
+            size="sm"
             variant="destructive"
             disabled={confirmText !== 'DELETE_ALL' || purgeMutation.isPending}
             onClick={() => purgeMutation.mutate()}
           >
-            <Trash2 className="mr-2 h-4 w-4" />
-            {purgeMutation.isPending ? '清理中…' : '永久清除数据'}
+            <Trash2 className="mr-1.5 h-4 w-4" />
+            {purgeMutation.isPending ? '清理中…' : '确认清除'}
           </Button>
         </div>
         {purgeMutation.isError && (
           <div
             role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+            className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
           >
-            清除数据失败：{getErrorMessage(purgeMutation.error, '请稍后重试')}
+            清除失败：{getErrorMessage(purgeMutation.error, '请稍后重试')}
           </div>
         )}
         {purgeMutation.isSuccess && (
-          <p className="text-xs text-emerald-600">
-            已完成清理（消息 {purgeMutation.data.deletedCounts.messages} 条，原件{' '}
-            {purgeMutation.data.deletedCounts.artifacts} 份，报告{' '}
-            {purgeMutation.data.deletedCounts.reports} 份）。
+          <p className="text-xs text-primary">
+            已清理：消息 {purgeMutation.data.deletedCounts.messages} 条 · 原件{' '}
+            {purgeMutation.data.deletedCounts.artifacts} 份 · 报告{' '}
+            {purgeMutation.data.deletedCounts.reports} 份
           </p>
         )}
       </div>

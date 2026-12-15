@@ -26,6 +26,8 @@ npm run mock   # 可选：本地 Mock 后端（在模板仓库根目录或生成
 npm run dev    # http://localhost:5173
 ```
 
+开发服务器默认监听所有网络接口，可从同一局域网通过 `http://<本机局域网IP>:5173` 访问。`npm run dev:lan` 仍可作为兼容别名使用。
+
 浏览器请求同源 `/api/*`，开发环境由 Vite 代理到 `VITE_API_PROXY_TARGET`（默认 `http://localhost:9000/api/v1`）。
 
 ## 常用命令

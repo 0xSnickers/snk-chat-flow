@@ -32,11 +32,11 @@ import type {
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 const TEMPLATE_OPTIONS: Array<{ value: AnalysisTemplateType; label: string }> = [
-  { value: 'daily_brief', label: '群聊日报（综合摘要 + 要点 + 待办 + 链接）' },
-  { value: 'highlights', label: '重要信息与决策提取' },
-  { value: 'todos', label: '待办与行动项跟踪' },
-  { value: 'resources', label: '链接与参考资料整理' },
-  { value: 'custom', label: '自定义分析 Prompt' },
+  { value: 'daily_brief', label: '群聊日报' },
+  { value: 'highlights', label: '要点与决策' },
+  { value: 'todos', label: '待办事项' },
+  { value: 'resources', label: '链接与资料' },
+  { value: 'custom', label: '自定义 Prompt' },
 ];
 
 /** 仅允许 http/https 外链，阻止 javascript:/data: 等协议导致的 XSS。 */
@@ -221,96 +221,81 @@ export function AnalysesPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">{t('chatflow.analysesTitle')}</h1>
-        <p className="text-sm text-muted-foreground">{t('chatflow.analysesDesc')}</p>
-      </div>
+    <div className="space-y-5">
+      <h1 className="text-xl font-semibold tracking-tight">{t('chatflow.analysesTitle')}</h1>
 
-      <div className="rounded-lg border bg-card p-5 space-y-4">
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">选择会话范围</label>
-            <select
-              value={conversationId}
-              onChange={(e) => {
-                setConversationId(e.target.value);
-                setScopePreview(null);
-                setConsentConfirmed(false);
-              }}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            >
-              <option value="">全部已归档会话</option>
-              {conversations.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title} ({c.messageCount ?? 0} 条)
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">分析模板</label>
-            <select
-              value={templateType}
-              onChange={(e) => {
-                setTemplateType(e.target.value as AnalysisTemplateType);
-                setConsentConfirmed(false);
-              }}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            >
-              {TEMPLATE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">开始日期（可选）</label>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => {
-                setDateFrom(e.target.value);
-                setScopePreview(null);
-                setConsentConfirmed(false);
-              }}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">结束日期（可选）</label>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => {
-                setDateTo(e.target.value);
-                setScopePreview(null);
-                setConsentConfirmed(false);
-              }}
-              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label className="text-xs text-muted-foreground">自定义分析补充说明（可选）</label>
-          <Input
-            placeholder="例如：重点关注发布时间节点与风险项"
-            value={customPrompt}
+      <div className="rounded-xl border bg-card p-4 space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <select
+            aria-label="选择会话"
+            value={conversationId}
             onChange={(e) => {
-              setCustomPrompt(e.target.value);
+              setConversationId(e.target.value);
+              setScopePreview(null);
               setConsentConfirmed(false);
             }}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            <option value="">全部会话</option>
+            {conversations.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title} ({c.messageCount ?? 0})
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="分析模板"
+            value={templateType}
+            onChange={(e) => {
+              setTemplateType(e.target.value as AnalysisTemplateType);
+              setConsentConfirmed(false);
+            }}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          >
+            {TEMPLATE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="date"
+            aria-label="开始日期"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setScopePreview(null);
+              setConsentConfirmed(false);
+            }}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+          />
+
+          <input
+            type="date"
+            aria-label="结束日期"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setScopePreview(null);
+              setConsentConfirmed(false);
+            }}
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
           />
         </div>
 
+        <Input
+          placeholder="补充指令（可选）"
+          value={customPrompt}
+          onChange={(e) => {
+            setCustomPrompt(e.target.value);
+            setConsentConfirmed(false);
+          }}
+        />
+
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
             <input
               type="checkbox"
               checked={maskPii}
@@ -320,7 +305,7 @@ export function AnalysesPage() {
                 setConsentConfirmed(false);
               }}
             />
-            <span>分析前自动脱敏手机号、邮箱与身份证号（附件默认不发送）</span>
+            <span>脱敏敏感信息</span>
           </label>
           <Button
             variant="outline"
@@ -329,7 +314,7 @@ export function AnalysesPage() {
             onClick={() => previewMutation.mutate()}
           >
             <Eye className="mr-1.5 h-4 w-4" />
-            {previewMutation.isPending ? '计算范围中…' : '1. 预览发送范围'}
+            {previewMutation.isPending ? '计算中…' : '预览范围'}
           </Button>
         </div>
 

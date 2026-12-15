@@ -8,12 +8,16 @@ Django 5 + Django REST Framework 的 API 模板，适合 Python 技术栈和数�
 
 ## 快速开始
 
+**前置依赖**：Python 3.11+ 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
+
 ```bash
 ./scripts/setup.sh        # 复制 .env、安装依赖
-./scripts/db.sh up        # 启动 PostgreSQL并执行 Django 迁移
+uv run python manage.py migrate  # 默认 SQLite；初始化本地数据库
 ./scripts/dev.sh          # http://localhost:9000/api/health
 ./scripts/test.sh         # ruff + pytest（内存 sqlite，不需要数据库）
 ```
+
+如需使用 PostgreSQL，在 `.env` 中取消 `DATABASE_URL` 的注释，再运行 `./scripts/db.sh up`。
 
 演示账号：`demo@example.com` / `password123`（admin，`SEED_DEMO_USER=true` 时自动创建）。前端模板默认代理到 `http://localhost:9000/api/v1`，直接启动前端即可联调。
 

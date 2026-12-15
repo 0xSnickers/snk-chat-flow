@@ -51,33 +51,30 @@ export function DiagnosticsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight">{t('chatflow.diagnosticsTitle')}</h1>
-          <p className="text-sm text-muted-foreground">{t('chatflow.diagnosticsDesc')}</p>
-        </div>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight">{t('chatflow.diagnosticsTitle')}</h1>
         <Button
           variant="outline"
           size="sm"
           disabled={downloadSampleMutation.isPending}
           onClick={() => downloadSampleMutation.mutate()}
         >
-          <FileArchive className="mr-2 h-4 w-4" />
-          {downloadSampleMutation.isPending ? '下载中…' : '下载合成测试 ZIP'}
+          <FileArchive className="mr-1.5 h-4 w-4" />
+          {downloadSampleMutation.isPending ? '下载中…' : '下载测试包'}
         </Button>
       </div>
 
       {downloadSampleMutation.isError && (
         <div
           role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
         >
-          下载合成测试 ZIP 失败：{getErrorMessage(downloadSampleMutation.error, '请稍后重试')}
+          下载失败：{getErrorMessage(downloadSampleMutation.error, '请稍后重试')}
         </div>
       )}
 
-      <div className="rounded-lg border bg-card p-5 space-y-4">
+      <div className="rounded-xl border bg-card p-4 space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <input
             type="file"
@@ -87,16 +84,17 @@ export function DiagnosticsPage() {
           />
           <div className="flex shrink-0 gap-2">
             <Button
+              size="sm"
               disabled={!selectedFile || inspectMutation.isPending}
               onClick={() => selectedFile && inspectMutation.mutate(selectedFile)}
             >
-              <Upload className="mr-2 h-4 w-4" />
-              {inspectMutation.isPending ? '检测中…' : '开始安全诊断'}
+              <Upload className="mr-1.5 h-4 w-4" />
+              {inspectMutation.isPending ? '检测中…' : '开始检测'}
             </Button>
             {report && (
-              <Button variant="outline" onClick={handleDownloadJson}>
-                <Download className="mr-2 h-4 w-4" />
-                导出诊断 JSON
+              <Button size="sm" variant="outline" onClick={handleDownloadJson}>
+                <Download className="mr-1.5 h-4 w-4" />
+                导出 JSON
               </Button>
             )}
           </div>
@@ -105,7 +103,7 @@ export function DiagnosticsPage() {
         {inspectMutation.isError && (
           <div
             role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+            className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
           >
             校验未通过：{getErrorMessage(inspectMutation.error, '请稍后重试')}
           </div>

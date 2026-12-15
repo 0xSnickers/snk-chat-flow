@@ -4,7 +4,7 @@
   "private": true,
   "description": "ChatFlow AI — 局域网聊天记录导出导入、归档与 AI 分析工具（前后端协同开发入口）",
   "scripts": {
-    "setup": "npm install && npm --prefix web install && bash server/scripts/setup.sh",
+    "setup": "command -v uv >/dev/null 2>&1 || { echo 'uv is required; install it from https://docs.astral.sh/uv/getting-started/installation/ and rerun npm run setup.' >&2; exit 1; }; npm install && npm --prefix web install && bash server/scripts/setup.sh",
     "dev": "concurrently --kill-others-on-fail --names \"API,WEB\" --prefix-colors \"cyan,magenta\" \"npm run dev:server\" \"npm run dev:web\"",
     "dev:lan": "concurrently --kill-others-on-fail --names \"API,WEB\" --prefix-colors \"cyan,magenta\" \"npm run dev:server\" \"npm run dev:web:lan\"",
     "dev:server": "bash server/scripts/dev.sh",
