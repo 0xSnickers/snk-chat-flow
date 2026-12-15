@@ -1,0 +1,24 @@
+{
+  "name": "snk-chat-flow",
+  "version": "2.0.0",
+  "private": true,
+  "description": "ChatFlow AI — 局域网聊天记录导出导入、归档与 AI 分析工具（前后端协同开发入口）",
+  "scripts": {
+    "setup": "npm install && npm --prefix web install && bash server/scripts/setup.sh",
+    "dev": "concurrently --kill-others-on-fail --names \"API,WEB\" --prefix-colors \"cyan,magenta\" \"npm run dev:server\" \"npm run dev:web\"",
+    "dev:lan": "concurrently --kill-others-on-fail --names \"API,WEB\" --prefix-colors \"cyan,magenta\" \"npm run dev:server\" \"npm run dev:web:lan\"",
+    "dev:server": "bash server/scripts/dev.sh",
+    "dev:web": "npm --prefix web run dev",
+    "dev:web:lan": "npm --prefix web run dev -- --host",
+    "test": "concurrently --names \"API,WEB\" --prefix-colors \"cyan,magenta\" \"npm run test:server\" \"npm run test:web\"",
+    "test:server": "bash server/scripts/test.sh",
+    "test:web": "npm --prefix web run test",
+    "check": "bash server/scripts/test.sh && npm --prefix web run check",
+    "build:web": "npm --prefix web run build",
+    "db:up": "bash server/scripts/db.sh up",
+    "db:down": "bash server/scripts/db.sh down"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
