@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Build & test outputs
+dist/
+coverage/
+.pytest_cache/
+.ruff_cache/
+
+# Local env & runtime data
+.env
+.env.local
+.env.*.local
+server/db.sqlite3
+server/logs/
+server/var/
+var/
+
+# OS & editor
+.DS_Store
+.idea/
+.vscode/

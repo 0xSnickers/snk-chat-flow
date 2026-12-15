@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: chatflow
+      POSTGRES_USER: chatflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chatflow-dev-password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chatflow -d chatflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9000:9000"
+    environment:
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-production}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-*}
+      DATABASE_URL: postgresql://chatflow:${POSTGRES_PASSWORD:-chatflow-dev-password}@postgres:5432/chatflow
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-dev-only-secret}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      SEED_DEMO_USER: ${SEED_DEMO_USER:-true}
+      CHATFLOW_RECEIVER_ALIAS: ${CHATFLOW_RECEIVER_ALIAS:-ChatFlow-LAN-Receiver}
+      CHATFLOW_LOCALSEND_PORT: ${CHATFLOW_LOCALSEND_PORT:-53317}
+      INBOX_DIR: /data/inbox
+      WORK_DIR: /data/work
+      ARTIFACT_DIR: /data/artifacts
+      MAX_ZIP_BYTES: ${MAX_ZIP_BYTES:-104857600}
+      MAX_UNCOMPRESSED_BYTES: ${MAX_UNCOMPRESSED_BYTES:-524288000}
+      MAX_ZIP_ENTRIES: ${MAX_ZIP_ENTRIES:-5000}
+      MAX_NESTING_DEPTH: ${MAX_NESTING_DEPTH:-8}
+      MAX_COMPRESSION_RATIO: ${MAX_COMPRESSION_RATIO:-100}
+    volumes:
+      # LocalSend 宿主机接收目录只读挂载（默认不自动删除原件）
+      - ${CHATFLOW_HOST_INBOX_DIR:-./var/inbox}:/data/inbox:ro
+      - chatflow_work:/data/work
+      - chatflow_artifacts:/data/artifacts
+
+volumes:
+  pgdata:
+  chatflow_work:
+  chatflow_artifacts:
