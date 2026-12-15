@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Download, FileArchive, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { getErrorMessage } from '@/core/http/apiError';
 import {
   downloadSyntheticSampleZip,
   inspectDiagnosticFile,
@@ -21,6 +22,10 @@ export function DiagnosticsPage() {
   const inspectMutation = useMutation({
     mutationFn: (file: File) => inspectDiagnosticFile(file),
     onSuccess: (data) => setReport(data),
+  });
+
+  const downloadSampleMutation = useMutation({
+    mutationFn: downloadSyntheticSampleZip,
   });
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -52,11 +57,25 @@ export function DiagnosticsPage() {
           <h1 className="text-2xl font-semibold tracking-tight">{t('chatflow.diagnosticsTitle')}</h1>
           <p className="text-sm text-muted-foreground">{t('chatflow.diagnosticsDesc')}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void downloadSyntheticSampleZip()}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={downloadSampleMutation.isPending}
+          onClick={() => downloadSampleMutation.mutate()}
+        >
           <FileArchive className="mr-2 h-4 w-4" />
-          下载合成测试 ZIP
+          {downloadSampleMutation.isPending ? '下载中…' : '下载合成测试 ZIP'}
         </Button>
       </div>
+
+      {downloadSampleMutation.isError && (
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          下载合成测试 ZIP 失败：{getErrorMessage(downloadSampleMutation.error, '请稍后重试')}
+        </div>
+      )}
 
       <div className="rounded-lg border bg-card p-5 space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -84,8 +103,11 @@ export function DiagnosticsPage() {
         </div>
 
         {inspectMutation.isError && (
-          <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
-            校验未通过：{(inspectMutation.error as Error).message}
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+          >
+            校验未通过：{getErrorMessage(inspectMutation.error, '请稍后重试')}
           </div>
         )}
       </div>

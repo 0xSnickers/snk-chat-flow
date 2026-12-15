@@ -6,3 +6,9 @@ __pycache__
 .ruff_cache
 db.sqlite3
 logs
+var
+tests
+docs
+scripts
+docker-compose.yml
+*.md

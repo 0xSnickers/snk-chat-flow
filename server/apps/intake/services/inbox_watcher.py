@@ -20,9 +20,18 @@ from apps.intake.models import Artifact, ImportSession, ImportState, SourceChann
 from apps.users.models import User
 
 from .pipeline import ingest_bytes_into_session
-from .zip_inspector import UnsafeArchiveError, compute_sha256_file
+from .zip_inspector import UnsafeArchiveError, compute_sha256_bytes
 
 logger = logging.getLogger(__name__)
+
+_FAILED_FILE_CACHE: dict[tuple[str, int, int], str] = {}
+_FAILED_FILE_CACHE_MAX = 1000
+
+
+def _record_failed_file(key: tuple[str, int, int], error: str) -> None:
+    if len(_FAILED_FILE_CACHE) >= _FAILED_FILE_CACHE_MAX:
+        _FAILED_FILE_CACHE.pop(next(iter(_FAILED_FILE_CACHE)))
+    _FAILED_FILE_CACHE[key] = error
 
 
 @dataclass
@@ -55,14 +64,23 @@ def _is_file_stable(path: Path, stability_seconds: float) -> bool:
         st1 = path.stat()
     except OSError:
         return False
-    age = time.time() - st1.st_mtime
-    if age < stability_seconds:
+    if st1.st_size <= 0:
         return False
+    if stability_seconds > 0:
+        if time.time() - st1.st_mtime < stability_seconds:
+            time.sleep(min(0.2, stability_seconds))
+            try:
+                st2 = path.stat()
+            except OSError:
+                return False
+            if st1.st_size != st2.st_size or st1.st_mtime != st2.st_mtime:
+                return False
+            return (time.time() - st2.st_mtime) >= stability_seconds
     try:
         st2 = path.stat()
     except OSError:
         return False
-    return st1.st_size == st2.st_size and st1.st_mtime == st2.st_mtime and st1.st_size > 0
+    return st1.st_size == st2.st_size and st1.st_mtime == st2.st_mtime and st2.st_size > 0
 
 
 def reconcile_inbox_for_owner(
@@ -78,6 +96,7 @@ def reconcile_inbox_for_owner(
         if stability_seconds is None
         else stability_seconds
     )
+    max_zip_bytes = getattr(settings, "CHATFLOW_MAX_ZIP_BYTES", 100 * 1024 * 1024)
 
     ingested: list[str] = []
     skipped_already: list[str] = []
@@ -85,6 +104,7 @@ def reconcile_inbox_for_owner(
     skipped_unsupported: list[str] = []
     failed: list[dict] = []
     scanned = 0
+    caller_session = session
 
     if not target_dir.exists() or not target_dir.is_dir():
         return ReconcileReport(
@@ -114,37 +134,64 @@ def reconcile_inbox_for_owner(
             continue
 
         try:
-            file_hash = compute_sha256_file(entry)
+            st = entry.stat()
         except OSError as exc:
             failed.append({"filename": entry.name, "error": str(exc)})
             continue
 
+        cache_key = (str(entry), st.st_size, st.st_mtime_ns)
+        if cache_key in _FAILED_FILE_CACHE:
+            skipped_unsupported.append(entry.name)
+            continue
+
+        if st.st_size > max_zip_bytes:
+            msg = f"File size ({st.st_size} bytes) exceeds limit ({max_zip_bytes} bytes)."
+            logger.warning("Skipping oversized inbox file %s: %s", entry.name, msg)
+            _record_failed_file(cache_key, msg)
+            failed.append({"filename": entry.name, "code": "FILE_TOO_LARGE", "error": msg})
+            continue
+
+        try:
+            raw = entry.read_bytes()
+        except OSError as exc:
+            _record_failed_file(cache_key, str(exc))
+            failed.append({"filename": entry.name, "error": str(exc)})
+            continue
+
+        file_hash = compute_sha256_bytes(raw)
         if Artifact.objects.filter(owner=owner, sha256=file_hash).exists():
             skipped_already.append(entry.name)
             continue
 
-        if session is None:
-            session = ImportSession.objects.create(
+        active_session = session
+        if active_session is None:
+            active_session = ImportSession.objects.create(
                 owner=owner,
                 title=f"LocalSend Inbox Import ({entry.name})",
                 state=ImportState.CREATED,
             )
 
         try:
-            raw = entry.read_bytes()
             ingest_bytes_into_session(
-                session=session,
+                session=active_session,
                 raw=raw,
                 filename=entry.name,
                 source_channel=SourceChannel.INBOX_WATCHER,
             )
+            session = active_session
             ingested.append(entry.name)
         except UnsafeArchiveError as exc:
             logger.warning("Inbox file %s failed validation: %s", entry.name, exc.message)
+            _record_failed_file(cache_key, exc.message)
             failed.append({"filename": entry.name, "code": exc.code, "error": exc.message})
+            if caller_session is None and active_session.state == ImportState.FAILED:
+                session = None
         except Exception as exc:  # noqa: BLE001
             logger.exception("Unexpected error ingesting inbox file %s", entry.name)
+            _record_failed_file(cache_key, str(exc))
             failed.append({"filename": entry.name, "error": str(exc)})
+            if caller_session is None and active_session.state == ImportState.FAILED:
+                session = None
 
     return ReconcileReport(
         inbox_dir=str(target_dir),

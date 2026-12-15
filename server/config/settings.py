@@ -24,14 +24,15 @@ def env_list(name: str, default: str = "") -> list[str]:
 
 DEBUG = env_bool("DJANGO_DEBUG")
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "insecure-dev-key" if DEBUG else "")
-ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "*")
+ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "*" if DEBUG else "127.0.0.1,localhost")
 PORT = env_int("PORT", 9000)
 
 # ---- auth (see docs/API_CONTRACT.md) ----
 JWT_SECRET = os.getenv("JWT_SECRET", "")
 ACCESS_TOKEN_TTL = env_int("ACCESS_TOKEN_TTL", 900)
 REFRESH_TOKEN_TTL = env_int("REFRESH_TOKEN_TTL", 604800)
-COOKIE_SECURE = env_bool("COOKIE_SECURE")
+COOKIE_SECURE = env_bool("COOKIE_SECURE", not DEBUG)
+ALLOW_PUBLIC_REGISTRATION = env_bool("ALLOW_PUBLIC_REGISTRATION", DEBUG)
 SEED_DEMO_USER = env_bool("SEED_DEMO_USER")
 
 if not SECRET_KEY:
@@ -105,7 +106,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "DEFAULT_AUTHENTICATION_CLASSES": ["apps.auth.authentication.BearerAuthentication"],
-    "DEFAULT_PERMISSION_CLASSES": [],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "UNAUTHENTICATED_USER": None,
     "EXCEPTION_HANDLER": "apps.core.exceptions.exception_handler",
 }

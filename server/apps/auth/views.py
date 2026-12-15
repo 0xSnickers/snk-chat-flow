@@ -1,6 +1,6 @@
 from django.conf import settings
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 
 from apps.core.exceptions import AppError
 from apps.core.responses import ok
@@ -42,13 +42,17 @@ def _validated(serializer_class, data) -> dict:
 
 @api_view(["POST"])
 @authentication_classes([])
+@permission_classes([AllowAny])
 def register(request):
+    if not settings.ALLOW_PUBLIC_REGISTRATION:
+        raise AppError.forbidden("REGISTRATION_DISABLED", "Public registration is disabled")
     user = users.create_user(**_validated(RegisterSerializer, request.data))
     return _with_cookie(user, status=201)
 
 
 @api_view(["POST"])
 @authentication_classes([])
+@permission_classes([AllowAny])
 def login(request):
     data = _validated(LoginSerializer, request.data)
     user = users.verify_credentials(data["email"], data["password"])
@@ -59,6 +63,7 @@ def login(request):
 
 @api_view(["POST"])
 @authentication_classes([])
+@permission_classes([AllowAny])
 def refresh(request):
     """Refresh tokens are not rotated so that the Next.js BFF /auth/session flow keeps working."""
     raw = request.COOKIES.get(COOKIE)
@@ -70,6 +75,7 @@ def refresh(request):
 
 @api_view(["POST"])
 @authentication_classes([])
+@permission_classes([AllowAny])
 def logout(request):
     raw = request.COOKIES.get(COOKIE)
     if raw:

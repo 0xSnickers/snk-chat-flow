@@ -1,36 +1,54 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { FolderSync, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { getErrorMessage } from '@/core/http/apiError';
 import {
   cancelImport,
   createImportSession,
   deleteImport,
   listImports,
   retryImport,
+  subscribeImportEvents,
   triggerInboxReconcile,
   uploadImportFiles,
 } from '@/features/chatflow/api/chatflowApi';
-import type { ReconcileReport } from '@/features/chatflow/types';
+import type { ImportSession, ReconcileReport } from '@/features/chatflow/types';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export function ImportsPage() {
   const { t } = useTranslation();
   useDocumentTitle(t('nav.imports'));
   const queryClient = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
   const [activeImportId, setActiveImportId] = useState<string>('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [reconcileResult, setReconcileResult] = useState<ReconcileReport | null>(null);
+  const [pendingDeleteSession, setPendingDeleteSession] = useState<ImportSession | null>(null);
 
   const importsQuery = useQuery({
     queryKey: ['chatflow', 'imports'],
     queryFn: () => listImports(1, 50),
   });
+
+  useEffect(() => {
+    return subscribeImportEvents(() => {
+      void queryClient.invalidateQueries({ queryKey: ['chatflow', 'imports'] });
+    });
+  }, [queryClient]);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['chatflow', 'imports'] });
 
@@ -48,6 +66,9 @@ export function ImportsPage() {
       uploadImportFiles(importId, files),
     onSuccess: () => {
       setSelectedFiles([]);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
       invalidate();
     },
   });
@@ -62,13 +83,28 @@ export function ImportsPage() {
 
   const cancelMutation = useMutation({ mutationFn: cancelImport, onSuccess: invalidate });
   const retryMutation = useMutation({ mutationFn: retryImport, onSuccess: invalidate });
-  const deleteMutation = useMutation({ mutationFn: deleteImport, onSuccess: invalidate });
+  const deleteMutation = useMutation({
+    mutationFn: deleteImport,
+    onSuccess: (_res, deletedId) => {
+      setPendingDeleteSession(null);
+      if (activeImportId === deletedId) {
+        setActiveImportId('');
+      }
+      invalidate();
+    },
+  });
 
   const sessions = importsQuery.data?.items ?? [];
+  const uploadableSessions = sessions.filter(
+    (s) => s.state !== 'COMMITTED' && s.state !== 'CANCELLED',
+  );
 
   const handleFilesChange = (e: ChangeEvent<HTMLInputElement>) => {
     setSelectedFiles(e.target.files ? Array.from(e.target.files) : []);
   };
+
+  const rowActionPending =
+    cancelMutation.isPending || retryMutation.isPending || deleteMutation.isPending;
 
   return (
     <div className="space-y-6">
@@ -94,7 +130,15 @@ export function ImportsPage() {
               新建任务
             </Button>
           </div>
-          {sessions.length > 0 && (
+          {createMutation.isError && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+            >
+              创建任务失败：{getErrorMessage(createMutation.error, '请稍后重试')}
+            </div>
+          )}
+          {uploadableSessions.length > 0 && (
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">当前上传目标任务</label>
               <select
@@ -103,7 +147,7 @@ export function ImportsPage() {
                 className="w-full rounded-md border bg-background px-3 py-2 text-sm"
               >
                 <option value="">自动新建任务（对账扫描时）</option>
-                {sessions.map((s) => (
+                {uploadableSessions.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.title} [{s.state}]
                   </option>
@@ -117,6 +161,7 @@ export function ImportsPage() {
           <h2 className="font-medium">2. 上传文件或扫描 LocalSend Inbox</h2>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <input
+              ref={fileInputRef}
               type="file"
               multiple
               accept=".zip,.txt,.json"
@@ -148,9 +193,20 @@ export function ImportsPage() {
             <span className="text-xs text-muted-foreground">只读扫描，不会删除 LocalSend 原文件</span>
           </div>
           {uploadMutation.isError && (
-            <p className="text-xs text-destructive">
-              上传失败：{(uploadMutation.error as Error).message}
-            </p>
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+            >
+              上传失败：{getErrorMessage(uploadMutation.error, '请稍后重试')}
+            </div>
+          )}
+          {reconcileMutation.isError && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+            >
+              扫描 Inbox 失败：{getErrorMessage(reconcileMutation.error, '请稍后重试')}
+            </div>
           )}
           {reconcileResult && (
             <div className="rounded bg-muted p-2.5 text-xs">
@@ -171,6 +227,31 @@ export function ImportsPage() {
             刷新
           </Button>
         </div>
+
+        {cancelMutation.isError && (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+          >
+            取消任务失败：{getErrorMessage(cancelMutation.error, '请稍后重试')}
+          </div>
+        )}
+        {retryMutation.isError && (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+          >
+            重试任务失败：{getErrorMessage(retryMutation.error, '请稍后重试')}
+          </div>
+        )}
+        {deleteMutation.isError && (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+          >
+            删除任务失败：{getErrorMessage(deleteMutation.error, '请稍后重试')}
+          </div>
+        )}
 
         {sessions.length === 0 ? (
           <p className="text-sm text-muted-foreground">暂无导入任务，请先创建任务并上传 ZIP/TXT 样本。</p>
@@ -209,6 +290,7 @@ export function ImportsPage() {
                     <Button
                       size="sm"
                       variant="outline"
+                      disabled={rowActionPending}
                       onClick={() => retryMutation.mutate(session.id)}
                     >
                       重试
@@ -218,6 +300,7 @@ export function ImportsPage() {
                     <Button
                       size="sm"
                       variant="ghost"
+                      disabled={rowActionPending}
                       onClick={() => cancelMutation.mutate(session.id)}
                     >
                       取消
@@ -226,7 +309,8 @@ export function ImportsPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => deleteMutation.mutate(session.id)}
+                    disabled={rowActionPending}
+                    onClick={() => setPendingDeleteSession(session)}
                     aria-label="删除任务"
                   >
                     <Trash2 className="h-4 w-4 text-destructive" />
@@ -237,6 +321,40 @@ export function ImportsPage() {
           </div>
         )}
       </div>
+
+      <Dialog
+        open={Boolean(pendingDeleteSession)}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) {
+            setPendingDeleteSession(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>确认删除导入任务</DialogTitle>
+            <DialogDescription>
+              确定要删除导入任务「{pendingDeleteSession?.title}」及其暂存记录吗？此操作无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={deleteMutation.isPending}
+              onClick={() => setPendingDeleteSession(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteMutation.isPending || !pendingDeleteSession}
+              onClick={() => pendingDeleteSession && deleteMutation.mutate(pendingDeleteSession.id)}
+            >
+              {deleteMutation.isPending ? '删除中…' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

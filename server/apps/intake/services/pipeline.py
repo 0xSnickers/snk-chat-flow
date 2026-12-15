@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from datetime import datetime
 from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from apps.intake.models import (
@@ -19,11 +21,21 @@ from apps.intake.models import (
     ImportFile,
     ImportSession,
     ImportState,
+    MessageType,
     SourceChannel,
 )
 
 from .parser_sdk import get_default_parser
 from .zip_inspector import InspectionLimits, UnsafeArchiveError, inspect_bytes
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def sanitize_filename(filename: str | None) -> str:
+    """Strip path components and control characters and bound filename length to 255 chars."""
+    base = Path(str(filename or "upload")).name
+    cleaned = _CONTROL_CHARS_RE.sub("", base).strip()
+    return (cleaned or "upload")[:255]
 
 
 def _ensure_storage_dirs() -> tuple[Path, Path]:
@@ -35,18 +47,21 @@ def _ensure_storage_dirs() -> tuple[Path, Path]:
 
 
 def _atomic_store_artifact(owner_id: str, sha256: str, raw: bytes) -> str:
-    """Persist artifact bytes atomically via temp file in WORK_DIR -> rename into ARTIFACT_DIR."""
-    work_dir, artifact_dir = _ensure_storage_dirs()
+    """Persist artifact bytes atomically via temp file in owner_dir (same filesystem as dest)."""
+    _, artifact_dir = _ensure_storage_dirs()
     owner_dir = artifact_dir / str(owner_id)
     owner_dir.mkdir(parents=True, exist_ok=True)
     dest = owner_dir / f"{sha256}.bin"
     if dest.exists():
         return str(dest)
 
-    tmp = work_dir / f".tmp-{sha256[:12]}-{secrets.token_hex(6)}"
+    tmp = owner_dir / f".tmp-{sha256[:12]}-{secrets.token_hex(6)}"
     try:
         tmp.write_bytes(raw)
         os.replace(tmp, dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
@@ -69,8 +84,9 @@ def emit_event(session: ImportSession, event_type: str, payload: dict) -> Import
 
 def inspect_diagnostic_upload(raw: bytes, filename: str) -> dict:
     """P0 diagnostic endpoint: safe ZIP/text inspection + synthetic preview without persisting."""
+    safe_filename = sanitize_filename(filename)
     limits = InspectionLimits.from_settings()
-    inspection = inspect_bytes(raw, filename, limits=limits)
+    inspection = inspect_bytes(raw, safe_filename, limits=limits)
     parser = get_default_parser()
 
     metadata: dict = {}
@@ -120,6 +136,31 @@ def _flag_duplicate_candidates(messages: list[dict], existing_signatures: set[tu
     return dup_count
 
 
+def _fetch_existing_signatures(owner_id, messages: list[dict]) -> set[tuple]:
+    """Query existing owner messages bounded to the incoming batch's [min_ts, max_ts] window."""
+    parsed_dts: list[datetime] = []
+    for msg in messages:
+        raw_ts = msg.get("timestamp")
+        if raw_ts:
+            try:
+                parsed_dts.append(datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")))
+            except ValueError:
+                continue
+    if not parsed_dts:
+        return set()
+
+    min_ts = min(parsed_dts)
+    max_ts = max(parsed_dts)
+    existing_sigs = ChatMessage.objects.filter(
+        owner_id=owner_id,
+        timestamp__gte=min_ts,
+        timestamp__lte=max_ts,
+    ).values_list("sender_name", "timestamp", "content")
+    return {
+        (sender, ts.isoformat() if ts else None, content) for sender, ts, content in existing_sigs
+    }
+
+
 def ingest_bytes_into_session(
     session: ImportSession,
     raw: bytes,
@@ -127,6 +168,7 @@ def ingest_bytes_into_session(
     source_channel: str = SourceChannel.H5_UPLOAD,
 ) -> ImportFile:
     """Run unified validation, artifact dedup, and parsing for one uploaded or inbox file."""
+    safe_filename = sanitize_filename(filename)
     if session.state in {ImportState.COMMITTED, ImportState.CANCELLED}:
         raise ValueError(f"Cannot add files to import session in state {session.state}")
 
@@ -136,13 +178,13 @@ def ingest_bytes_into_session(
     emit_event(
         session,
         "import.received",
-        {"filename": filename, "sourceChannel": source_channel, "sizeBytes": len(raw)},
+        {"filename": safe_filename, "sourceChannel": source_channel, "sizeBytes": len(raw)},
     )
 
     try:
         session.state = ImportState.VALIDATING
         session.save(update_fields=["state", "updated_at"])
-        inspection = inspect_bytes(raw, filename)
+        inspection = inspect_bytes(raw, safe_filename)
     except UnsafeArchiveError as exc:
         session.state = ImportState.FAILED
         session.error_message = f"[{exc.code}] {exc.message}"
@@ -151,7 +193,7 @@ def ingest_bytes_into_session(
         emit_event(
             session,
             "import.failed",
-            {"filename": filename, "errorCode": exc.code, "error": exc.message},
+            {"filename": safe_filename, "errorCode": exc.code, "error": exc.message},
         )
         raise
 
@@ -163,7 +205,7 @@ def ingest_bytes_into_session(
             owner_id=session.owner_id,
             sha256=inspection.sha256,
             defaults={
-                "original_filename": filename,
+                "original_filename": safe_filename,
                 "mime_type": inspection.mime_type,
                 "size_bytes": inspection.size_bytes,
                 "storage_path": storage_path,
@@ -172,25 +214,23 @@ def ingest_bytes_into_session(
                 "ref_count": 1,
             },
         )
-        if not created:
-            artifact.ref_count += 1
-            artifact.save(update_fields=["ref_count"])
 
         import_file, link_created = ImportFile.objects.get_or_create(
             import_session=session,
             artifact=artifact,
             defaults={
                 "source_channel": source_channel,
-                "original_filename": filename,
+                "original_filename": safe_filename,
                 "status": ImportState.STORED,
             },
         )
         if not link_created:
             # Idempotent re-upload of the exact same artifact in the same session
-            if not created:
-                artifact.ref_count = max(1, artifact.ref_count - 1)
-                artifact.save(update_fields=["ref_count"])
             return import_file
+
+        if not created:
+            Artifact.objects.filter(pk=artifact.pk).update(ref_count=F("ref_count") + 1)
+            artifact.refresh_from_db(fields=["ref_count"])
 
     session.state = ImportState.PARSING
     session.save(update_fields=["state", "updated_at"])
@@ -214,68 +254,63 @@ def ingest_bytes_into_session(
             emit_event(
                 session,
                 "import.progress",
-                {"filename": filename, "processed": event.data.get("processed", 0)},
+                {"filename": safe_filename, "processed": event.data.get("processed", 0)},
             )
 
-    # Check existing archived messages for duplicate-candidate hints
-    existing_sigs = set(
-        ChatMessage.objects.filter(owner_id=session.owner_id).values_list(
-            "sender_name", "timestamp", "content"
+    with transaction.atomic():
+        locked_session = ImportSession.objects.select_for_update().get(pk=session.pk)
+        preview = dict(locked_session.preview_payload or {})
+        all_messages = list(preview.get("messages") or [])
+        all_messages.extend(parsed_messages)
+
+        existing_iso_sigs = _fetch_existing_signatures(locked_session.owner_id, all_messages)
+        dup_count = _flag_duplicate_candidates(all_messages, existing_iso_sigs)
+
+        detected_conversations = sorted(
+            {m["conversationTitle"] for m in all_messages if m.get("conversationTitle")}
         )
-    )
-    existing_iso_sigs = {
-        (sender, ts.isoformat() if ts else None, content) for sender, ts, content in existing_sigs
-    }
+        timestamps = sorted(m["timestamp"] for m in all_messages if m.get("timestamp"))
+        date_range = {
+            "from": timestamps[0] if timestamps else None,
+            "to": timestamps[-1] if timestamps else None,
+        }
 
-    preview = dict(session.preview_payload or {})
-    all_messages = list(preview.get("messages") or [])
-    all_messages.extend(parsed_messages)
-    dup_count = _flag_duplicate_candidates(all_messages, existing_iso_sigs)
+        import_file.status = ImportState.REVIEW_REQUIRED
+        import_file.message_count = len(parsed_messages)
+        import_file.warnings = file_warnings
+        import_file.save(update_fields=["status", "message_count", "warnings"])
 
-    detected_conversations = sorted(
-        {m["conversationTitle"] for m in all_messages if m.get("conversationTitle")}
-    )
-    timestamps = sorted(m["timestamp"] for m in all_messages if m.get("timestamp"))
-    date_range = {
-        "from": timestamps[0] if timestamps else None,
-        "to": timestamps[-1] if timestamps else None,
-    }
-
-    import_file.status = ImportState.REVIEW_REQUIRED
-    import_file.message_count = len(parsed_messages)
-    import_file.warnings = file_warnings
-    import_file.save(update_fields=["status", "message_count", "warnings"])
-
-    session.state = ImportState.REVIEW_REQUIRED
-    session.parser_version = parser.version
-    session.total_files = session.files.count()
-    session.processed_messages = len(all_messages)
-    session.duplicate_candidates = dup_count
-    session.warnings = [*(session.warnings or []), *file_warnings]
-    session.preview_payload = {
-        "adapter": adapter_meta,
-        "detectedConversations": detected_conversations,
-        "dateRange": date_range,
-        "messages": all_messages,
-    }
-    session.save(
-        update_fields=[
-            "state",
-            "parser_version",
-            "total_files",
-            "processed_messages",
-            "duplicate_candidates",
-            "warnings",
-            "preview_payload",
-            "updated_at",
-        ]
-    )
+        locked_session.state = ImportState.REVIEW_REQUIRED
+        locked_session.parser_version = parser.version
+        locked_session.total_files = locked_session.files.count()
+        locked_session.processed_messages = len(all_messages)
+        locked_session.duplicate_candidates = dup_count
+        locked_session.warnings = [*(locked_session.warnings or []), *file_warnings]
+        locked_session.preview_payload = {
+            "adapter": adapter_meta,
+            "detectedConversations": detected_conversations,
+            "dateRange": date_range,
+            "messages": all_messages,
+        }
+        locked_session.save(
+            update_fields=[
+                "state",
+                "parser_version",
+                "total_files",
+                "processed_messages",
+                "duplicate_candidates",
+                "warnings",
+                "preview_payload",
+                "updated_at",
+            ]
+        )
+        session = locked_session
 
     emit_event(
         session,
         "import.review_required",
         {
-            "filename": filename,
+            "filename": safe_filename,
             "totalFiles": session.total_files,
             "processed": session.processed_messages,
             "duplicateCandidates": dup_count,
@@ -291,22 +326,23 @@ def commit_import_session(
     skip_duplicates: bool = False,
 ) -> dict:
     """Idempotently commit parsed preview messages into the owner's chat archive."""
-    if session.state == ImportState.COMMITTED:
-        return {
-            "importId": str(session.id),
-            "state": session.state,
-            "committedMessages": session.messages.count(),
-            "idempotent": True,
-        }
-    if session.state not in {ImportState.REVIEW_REQUIRED, ImportState.PARTIAL}:
-        raise ValueError(f"Import session in state {session.state} cannot be committed.")
-
-    preview = session.preview_payload or {}
-    messages = list(preview.get("messages") or [])
-    if not messages:
-        raise ValueError("No parsed messages available to commit.")
-
     with transaction.atomic():
+        session = ImportSession.objects.select_for_update().get(pk=session.pk)
+        if session.state == ImportState.COMMITTED:
+            return {
+                "importId": str(session.id),
+                "state": session.state,
+                "committedMessages": session.messages.count(),
+                "idempotent": True,
+            }
+        if session.state not in {ImportState.REVIEW_REQUIRED, ImportState.PARTIAL}:
+            raise ValueError(f"Import session in state {session.state} cannot be committed.")
+
+        preview = session.preview_payload or {}
+        messages = list(preview.get("messages") or [])
+        if not messages:
+            raise ValueError("No parsed messages available to commit.")
+
         target_conversation: Conversation | None = None
         if conversation_id:
             target_conversation = Conversation.objects.filter(
@@ -323,7 +359,7 @@ def commit_import_session(
                 or (detected[0] if len(detected) == 1 else "")
                 or session.title
                 or "Untitled Chat"
-            )
+            )[:255]
             target_conversation = Conversation.objects.create(
                 owner_id=session.owner_id,
                 title=resolved_title,
@@ -332,6 +368,7 @@ def commit_import_session(
 
         committed = 0
         skipped = 0
+        valid_msg_types = set(MessageType.values)
         for msg in messages:
             if skip_duplicates and msg.get("isDuplicateCandidate"):
                 skipped += 1
@@ -341,24 +378,32 @@ def commit_import_session(
             raw_iso = msg.get("timestamp")
             if raw_iso:
                 try:
-                    parsed_dt = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
+                    parsed_dt = datetime.fromisoformat(str(raw_iso).replace("Z", "+00:00"))
                 except ValueError:
                     parsed_dt = None
+
+            raw_sender = msg.get("senderName")
+            sender_name = str(raw_sender)[:128] if raw_sender is not None else None
+            raw_time_val = msg.get("rawTime")
+            raw_time = str(raw_time_val)[:64] if raw_time_val is not None else None
+            source_path = str(msg.get("sourcePath") or "")[:512]
+            raw_type = msg.get("type")
+            msg_type = raw_type if raw_type in valid_msg_types else MessageType.TEXT
 
             _, created = ChatMessage.objects.get_or_create(
                 owner_id=session.owner_id,
                 source_artifact_id=msg["artifactId"],
-                source_path=msg.get("sourcePath") or "",
+                source_path=source_path,
                 source_ordinal=int(msg.get("sourceOrdinal") or 0),
                 defaults={
                     "conversation": target_conversation,
                     "import_session": session,
-                    "sender_name": msg.get("senderName"),
+                    "sender_name": sender_name,
                     "sender_external_id": msg.get("senderExternalId"),
                     "timestamp": parsed_dt,
-                    "raw_time": msg.get("rawTime"),
+                    "raw_time": raw_time,
                     "time_precision": msg.get("timePrecision") or "unknown",
-                    "msg_type": msg.get("type") or "text",
+                    "msg_type": msg_type,
                     "content": msg.get("content") or "",
                     "source_message_id": msg.get("sourceMessageId"),
                     "parent_node_id": msg.get("parentNodeId"),
@@ -397,6 +442,7 @@ def commit_import_session(
 
 def delete_import_session(session: ImportSession) -> None:
     """Delete an import session and decrement artifact ref_counts safely."""
+    paths_to_unlink: list[str] = []
     with transaction.atomic():
         linked_artifacts = list(
             Artifact.objects.filter(import_files__import_session=session).distinct()
@@ -409,10 +455,13 @@ def delete_import_session(session: ImportSession) -> None:
                 or ChatMessage.objects.filter(source_artifact=artifact).exists()
             )
             if not still_referenced:
-                storage = Path(artifact.storage_path)
+                if artifact.storage_path:
+                    paths_to_unlink.append(artifact.storage_path)
                 artifact.delete()
-                if storage.exists():
-                    storage.unlink(missing_ok=True)
             else:
                 artifact.ref_count = ImportFile.objects.filter(artifact=artifact).count()
                 artifact.save(update_fields=["ref_count"])
+        if paths_to_unlink:
+            transaction.on_commit(
+                lambda: [Path(p).unlink(missing_ok=True) for p in paths_to_unlink]
+            )

@@ -44,6 +44,7 @@ const mockReport: DiagnosticReport = {
   parsedCount: 1,
   sampleMessages: [
     {
+      artifactId: 'art-1',
       conversationTitle: '产品研发测试群',
       senderName: 'Alice',
       senderExternalId: null,
@@ -70,5 +71,28 @@ describe('DiagnosticsSummary', () => {
     expect(screen.getByText('a'.repeat(64))).toBeInTheDocument();
     expect(screen.getByText('chat.txt')).toBeInTheDocument();
     expect(screen.getByText('跨午夜测试')).toBeInTheDocument();
+  });
+
+  it('renders failed inspection checks with a failure icon and destructive status', () => {
+    const failedReport: DiagnosticReport = {
+      ...mockReport,
+      inspection: {
+        ...mockReport.inspection,
+        safe: false,
+        checks: [
+          { name: 'max_file_size', passed: true, detail: '2048 / 104857600 bytes' },
+          { name: 'zip_bomb_ratio', passed: false, detail: 'Compression ratio 250:1 exceeds 100:1' },
+        ],
+      },
+    };
+
+    render(<DiagnosticsSummary report={failedReport} />);
+
+    const failedIcon = screen.getByLabelText('failed');
+    expect(failedIcon).toBeInTheDocument();
+    expect(failedIcon.closest('li')).toHaveAttribute('data-check-status', 'failed');
+    expect(screen.getByText('Compression ratio 250:1 exceeds 100:1')).toHaveClass(
+      'text-destructive',
+    );
   });
 });

@@ -31,6 +31,8 @@ HEADER_BLOCK_RE = re.compile(
     r"(?P<sender>[^\n]{1,64})$"
 )
 CONVERSATION_HEADER_RE = re.compile(r"^(?:群聊|会话|Conversation|Chat)[:：]\s*(?P<title>.+)$", re.I)
+ISO_HAS_SECONDS_RE = re.compile(r"[T ]\d{2}:\d{2}:\d{2}")
+ISO_HAS_TIME_RE = re.compile(r"[T ]\d{2}:\d{2}")
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,12 @@ def _parse_timestamp(raw: str | None) -> tuple[str | None, str]:
         dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
-        precision = "second" if dt.second or len(cleaned) >= 19 else "minute"
+        if ISO_HAS_SECONDS_RE.search(cleaned):
+            precision = "second"
+        elif ISO_HAS_TIME_RE.search(cleaned):
+            precision = "minute"
+        else:
+            precision = "day"
         return dt.isoformat(), precision
     except ValueError:
         return None, "unknown"
@@ -119,7 +126,7 @@ def _sanitize_conversation_title(title: str | None) -> tuple[str | None, str | N
     """Ensure outer File Transfer Helper wrapper never overwrites the true conversation title."""
     if not title:
         return None, None
-    cleaned = title.strip()
+    cleaned = str(title).strip()
     if cleaned in FILE_HELPER_NAMES:
         return (
             None,
@@ -212,6 +219,16 @@ class SyntheticGenericChatParser:
             if isinstance(payload, dict)
             else (payload if isinstance(payload, list) else [])
         )
+        if not isinstance(items, list):
+            yield ParseEvent(
+                kind="warning",
+                data={
+                    "code": "JSON_SCHEMA_WARNING",
+                    "message": f"{unit.source_path}: 'messages' field must be a list.",
+                },
+            )
+            return
+
         for idx, item in enumerate(items, start=1):
             if not isinstance(item, dict):
                 continue
@@ -225,6 +242,8 @@ class SyntheticGenericChatParser:
             content = str(item.get("content", ""))
             if msg_type == "merged" and not item.get("children") and not content.strip():
                 warnings.append("NESTED_CONTENT_UNAVAILABLE")
+            raw_att_ids = item.get("attachmentIds")
+            att_ids = [str(a) for a in raw_att_ids] if isinstance(raw_att_ids, list) else []
             dto = ParsedMessageDTO(
                 conversation_title=item_title,
                 sender_name=item.get("senderName") or item.get("sender"),
@@ -238,7 +257,7 @@ class SyntheticGenericChatParser:
                 parent_node_id=item.get("parentNodeId"),
                 source_path=unit.source_path,
                 source_ordinal=idx,
-                attachment_ids=list(item.get("attachmentIds") or []),
+                attachment_ids=att_ids,
                 warnings=warnings,
             )
             yield ParseEvent(kind="message", data=dto.to_dict())

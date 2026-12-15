@@ -1,4 +1,4 @@
-import { CheckCircle2, AlertTriangle, FileArchive, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileArchive, ShieldCheck, XCircle } from 'lucide-react';
 import type { DiagnosticReport } from '../types';
 
 function formatBytes(bytes: number): string {
@@ -71,11 +71,29 @@ export function DiagnosticsSummary({ report }: { report: DiagnosticReport }) {
         </div>
         <ul className="space-y-2 text-sm">
           {inspection.checks.map((check) => (
-            <li key={check.name} className="flex items-start gap-2">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            <li
+              key={check.name}
+              data-check-status={check.passed ? 'passed' : 'failed'}
+              className="flex items-start gap-2"
+            >
+              {check.passed ? (
+                <CheckCircle2
+                  aria-label="passed"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600"
+                />
+              ) : (
+                <XCircle
+                  aria-label="failed"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-destructive"
+                />
+              )}
               <div>
                 <span className="font-mono text-xs font-medium">{check.name}</span>
-                <span className="ml-2 text-muted-foreground">{check.detail}</span>
+                <span
+                  className={`ml-2 ${check.passed ? 'text-muted-foreground' : 'text-destructive'}`}
+                >
+                  {check.detail}
+                </span>
               </div>
             </li>
           ))}
@@ -124,7 +142,7 @@ export function DiagnosticsSummary({ report }: { report: DiagnosticReport }) {
           <div className="space-y-2">
             {sampleMessages.map((msg) => (
               <div
-                key={`${msg.sourcePath}-${msg.sourceOrdinal}`}
+                key={`${msg.artifactId ?? ''}-${msg.sourcePath}-${msg.sourceOrdinal}`}
                 className="rounded border bg-background p-3 text-sm"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

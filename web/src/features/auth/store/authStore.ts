@@ -16,7 +16,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   status: 'pending',
   setUser: (user) => {
-    telemetry.identify(user);
+    telemetry.identify({ id: user.id, role: user.role });
     set({ user, status: 'authenticated' });
   },
   clear: () => {

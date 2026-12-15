@@ -1,4 +1,8 @@
+from pathlib import Path
+
 from django.contrib.auth.hashers import check_password, make_password
+from django.db import transaction
+from django.db.utils import IntegrityError
 
 from apps.core.exceptions import AppError
 
@@ -28,9 +32,12 @@ def _ensure_email_free(email: str, exclude_id=None) -> None:
 
 def create_user(*, name: str, email: str, password: str, role: str = Role.USER) -> User:
     _ensure_email_free(email)
-    return User.objects.create(
-        name=name, email=email, role=role, password_hash=make_password(password)
-    )
+    try:
+        return User.objects.create(
+            name=name, email=email, role=role, password_hash=make_password(password)
+        )
+    except IntegrityError as exc:
+        raise AppError.conflict("EMAIL_EXISTS", "Email already in use") from exc
 
 
 def update_user(user_id, changes: dict) -> User:
@@ -39,12 +46,26 @@ def update_user(user_id, changes: dict) -> User:
         _ensure_email_free(changes["email"], exclude_id=user.pk)
     for field, value in changes.items():
         setattr(user, field, value)
-    user.save()
+    try:
+        user.save()
+    except IntegrityError as exc:
+        raise AppError.conflict("EMAIL_EXISTS", "Email already in use") from exc
     return user
 
 
 def delete_user(user_id) -> dict:
-    get_user(user_id).delete()
+    from apps.intake.models import Artifact
+
+    with transaction.atomic():
+        user = get_user(user_id)
+        artifact_paths = list(
+            Artifact.objects.filter(owner_id=user.pk).values_list("storage_path", flat=True)
+        )
+        user.delete()
+        if artifact_paths:
+            transaction.on_commit(
+                lambda: [Path(p).unlink(missing_ok=True) for p in artifact_paths if p]
+            )
     return {"id": str(user_id)}
 
 

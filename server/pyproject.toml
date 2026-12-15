@@ -1,7 +1,7 @@
 [project]
 name = "snk-chat-flow-server"
 version = "0.1.0"
-description = "Django 5 + DRF 后端模板：统一响应、JWT 鉴权、用户 CRUD。"
+description = "ChatFlow AI 后端服务（Django 5 + DRF）：安全 ZIP 诊断、LocalSend 局域网接收与统一导入管线、幂等归档、SSE 事件流与 AI 分析。"
 requires-python = ">=3.11"
 dependencies = [
     "django>=5.2,<6.0",

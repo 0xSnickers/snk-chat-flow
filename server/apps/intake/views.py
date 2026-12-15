@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import io
 import json
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import available_timezones
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse, StreamingHttpResponse
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.renderers import BaseRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.auth.authentication import IsAdmin
+from apps.core.exceptions import AppError
 from apps.core.responses import error_body, ok, page_result
 from apps.intake.models import (
     AnalysisReport,
@@ -53,12 +58,53 @@ from apps.intake.services.zip_inspector import UnsafeArchiveError
 from apps.users.models import User
 
 
+class EventStreamRenderer(BaseRenderer):
+    """Allow DRF content negotiation for text/event-stream (SSE) requests."""
+
+    media_type = "text/event-stream"
+    format = "sse"
+    charset = "utf-8"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        return data
+
+
 def _parse_int(value: str | None, default: int, minimum: int = 1, maximum: int = 100) -> int:
     try:
         parsed = int(value or default)
     except ValueError:
         return default
     return max(minimum, min(maximum, parsed))
+
+
+def _parse_non_negative_int(value: str | None, default: int = 0) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        return max(0, int(value))
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_strict_bool(value, field_name: str, default: bool | None = None) -> bool:
+    if value is None:
+        if default is not None:
+            return default
+        raise AppError.bad_request("VALIDATION_ERROR", f"Field '{field_name}' must be a boolean.")
+    if isinstance(value, bool):
+        return value
+    raise AppError.bad_request("VALIDATION_ERROR", f"Field '{field_name}' must be a boolean.")
+
+
+def _parse_uuid(value, field_name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise AppError.bad_request(
+            "VALIDATION_ERROR", f"Field '{field_name}' must be a valid UUID."
+        ) from exc
 
 
 def _parse_iso_dt(raw: str | None) -> datetime | None:
@@ -99,6 +145,8 @@ def _receiver_status_summary() -> dict:
 class SystemStatusView(APIView):
     """Non-sensitive LAN receiver & P0 gate status for dashboard guidance."""
 
+    permission_classes = [AllowAny]
+
     def get(self, request):
         return ok(
             {
@@ -129,6 +177,15 @@ class DiagnosticInspectView(APIView):
         if uploaded is None:
             return Response(
                 error_body("VALIDATION_ERROR", "Missing multipart field 'file'."),
+                status=400,
+            )
+        if uploaded.size is not None and uploaded.size > settings.CHATFLOW_MAX_ZIP_BYTES:
+            return Response(
+                error_body(
+                    "FILE_TOO_LARGE",
+                    f"File size ({uploaded.size} bytes) exceeds limit "
+                    f"({settings.CHATFLOW_MAX_ZIP_BYTES} bytes).",
+                ),
                 status=400,
             )
         raw = uploaded.read()
@@ -168,7 +225,7 @@ class ImportSessionListCreateView(APIView):
     def get(self, request):
         page = _parse_int(request.query_params.get("page"), 1, 1, 10000)
         limit = _parse_int(request.query_params.get("limit"), 20, 1, 100)
-        qs = ImportSession.objects.filter(owner_id=request.user.user_id)
+        qs = ImportSession.objects.filter(owner_id=request.user.user_id).defer("preview_payload")
         total = qs.count()
         rows = qs[(page - 1) * limit : page * limit]
         return ok(
@@ -232,6 +289,15 @@ class ImportFileUploadView(APIView):
 
         uploaded_items = []
         for f in files:
+            if f.size is not None and f.size > settings.CHATFLOW_MAX_ZIP_BYTES:
+                return Response(
+                    error_body(
+                        "FILE_TOO_LARGE",
+                        f"File size ({f.size} bytes) exceeds limit "
+                        f"({settings.CHATFLOW_MAX_ZIP_BYTES} bytes).",
+                    ),
+                    status=400,
+                )
             try:
                 import_file = ingest_bytes_into_session(
                     session=session,
@@ -291,8 +357,10 @@ class ImportCommitView(APIView):
             return Response(error_body("NOT_FOUND", "Import session not found."), status=404)
 
         conversation_title = request.data.get("conversationTitle")
-        conversation_id = request.data.get("conversationId")
-        skip_duplicates = bool(request.data.get("skipDuplicates", False))
+        conversation_id = _parse_uuid(request.data.get("conversationId"), "conversationId")
+        skip_duplicates = _parse_strict_bool(
+            request.data.get("skipDuplicates"), "skipDuplicates", default=False
+        )
         try:
             result = commit_import_session(
                 session=session,
@@ -342,9 +410,9 @@ class ImportRetryView(APIView):
 
 
 class InboxReconcileView(APIView):
-    """Trigger an on-demand read-only LocalSend inbox scan for the authenticated user."""
+    """Trigger an on-demand read-only LocalSend inbox scan for the authenticated admin."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAdmin]
     parser_classes = [JSONParser]
 
     def post(self, request):
@@ -352,7 +420,7 @@ class InboxReconcileView(APIView):
         if owner is None:
             return Response(error_body("UNAUTHORIZED", "User not found."), status=401)
         session = None
-        import_id = request.data.get("importId")
+        import_id = _parse_uuid(request.data.get("importId"), "importId")
         if import_id:
             session = _get_owner_session(request.user.user_id, import_id)
             if session is None:
@@ -366,9 +434,13 @@ class ImportEventsStreamView(APIView):
     """Authenticated SSE stream of owner-scoped import status metadata."""
 
     permission_classes = [IsAuthenticated]
+    renderer_classes = [EventStreamRenderer]
 
     def get(self, request):
-        last_id = _parse_int(request.query_params.get("lastEventId"), 0, 0, 10**9)
+        raw_last_id = request.headers.get("Last-Event-ID") or request.query_params.get(
+            "lastEventId"
+        )
+        last_id = _parse_non_negative_int(raw_last_id, 0)
         events = list(
             ImportEvent.objects.filter(owner_id=request.user.user_id, id__gt=last_id).order_by(
                 "id"
@@ -376,6 +448,7 @@ class ImportEventsStreamView(APIView):
         )
 
         def event_stream():
+            yield "retry: 3000\n\n"
             for ev in events:
                 payload_json = json.dumps(ev.payload, ensure_ascii=False)
                 yield f"id: {ev.id}\nevent: {ev.event_type}\ndata: {payload_json}\n\n"
@@ -420,9 +493,10 @@ def _filter_messages_by_params(
 
 
 def _filter_messages(request):
+    conversation_id = _parse_uuid(request.query_params.get("conversationId"), "conversationId")
     return _filter_messages_by_params(
         owner_id=request.user.user_id,
-        conversation_id=request.query_params.get("conversationId"),
+        conversation_id=conversation_id,
         query=request.query_params.get("query"),
         date_from=_parse_iso_dt(request.query_params.get("from")),
         date_to=_parse_iso_dt(request.query_params.get("to")),
@@ -504,20 +578,23 @@ class AnalysisScopePreviewView(APIView):
     parser_classes = [JSONParser]
 
     def post(self, request):
-        conv_id = request.data.get("conversationId") or None
+        conv_id = _parse_uuid(request.data.get("conversationId"), "conversationId")
         date_from = _parse_iso_dt(request.data.get("dateFrom"))
         date_to = _parse_iso_dt(request.data.get("dateTo"))
-        mask_pii = bool(request.data.get("maskPii", True))
+        mask_pii = _parse_strict_bool(request.data.get("maskPii"), "maskPii", default=True)
 
-        messages = list(
-            _filter_messages_by_params(
-                owner_id=request.user.user_id,
-                conversation_id=conv_id,
-                date_from=date_from,
-                date_to=date_to,
-            )[:500]
+        qs = _filter_messages_by_params(
+            owner_id=request.user.user_id,
+            conversation_id=conv_id,
+            date_from=date_from,
+            date_to=date_to,
         )
-        return ok(preview_analysis_scope(messages, mask_pii=mask_pii))
+        total_matching = qs.count()
+        messages = list(qs[:500])
+        preview = preview_analysis_scope(messages, mask_pii=mask_pii)
+        preview["totalMatching"] = total_matching
+        preview["truncated"] = total_matching > len(messages)
+        return ok(preview)
 
 
 class AnalysisListCreateView(APIView):
@@ -531,7 +608,9 @@ class AnalysisListCreateView(APIView):
         return ok([serialize_analysis_report(r) for r in rows])
 
     def post(self, request):
-        consent = bool(request.data.get("consentConfirmed", False))
+        consent = _parse_strict_bool(
+            request.data.get("consentConfirmed"), "consentConfirmed", default=False
+        )
         if not consent:
             return Response(
                 error_body(
@@ -541,7 +620,7 @@ class AnalysisListCreateView(APIView):
                 status=400,
             )
 
-        conv_id = request.data.get("conversationId") or None
+        conv_id = _parse_uuid(request.data.get("conversationId"), "conversationId")
         conversation = None
         if conv_id:
             conversation = Conversation.objects.filter(
@@ -556,7 +635,7 @@ class AnalysisListCreateView(APIView):
 
         date_from = _parse_iso_dt(request.data.get("dateFrom"))
         date_to = _parse_iso_dt(request.data.get("dateTo"))
-        mask_pii = bool(request.data.get("maskPii", True))
+        mask_pii = _parse_strict_bool(request.data.get("maskPii"), "maskPii", default=True)
         custom_prompt = str(request.data.get("customPrompt") or "").strip()[:1000]
         title = (
             str(request.data.get("title") or "").strip()[:160]
@@ -634,9 +713,9 @@ class AnalysisRetryView(APIView):
         )
         if report is None:
             return Response(error_body("NOT_FOUND", "Analysis report not found."), status=404)
-        if report.status == AnalysisStatus.COMPLETED:
+        if report.status != AnalysisStatus.FAILED:
             return Response(
-                error_body("INVALID_STATE", "Completed report does not need retry."),
+                error_body("INVALID_STATE", "Only FAILED reports can be retried."),
                 status=409,
             )
         messages = list(
@@ -644,6 +723,11 @@ class AnalysisRetryView(APIView):
                 owner_id=request.user.user_id, id__in=report.scoped_message_ids or []
             ).select_related("conversation")
         )
+        if not messages:
+            return Response(
+                error_body("EMPTY_SCOPE", "No archived messages found in the report scope."),
+                status=400,
+            )
         execute_analysis_report(report, messages)
         cited_map = {str(m.id): serialize_message(m) for m in messages}
         return ok(serialize_analysis_report(report, cited_messages=cited_map))
@@ -667,13 +751,26 @@ class UserSettingsView(APIView):
     def patch(self, request):
         pref = self._get_or_create_pref(request.user.user_id)
         if "timezoneName" in request.data:
-            tz = str(request.data["timezoneName"]).strip()[:64]
-            if tz:
-                pref.timezone_name = tz
+            raw_tz = request.data["timezoneName"]
+            if not isinstance(raw_tz, str) or raw_tz.strip() not in available_timezones():
+                raise AppError.bad_request("VALIDATION_ERROR", "Invalid timezoneName.")
+            pref.timezone_name = raw_tz.strip()
         if "retentionDays" in request.data:
-            pref.retention_days = _parse_int(str(request.data["retentionDays"]), 90, 1, 3650)
+            raw_ret = request.data["retentionDays"]
+            if (
+                isinstance(raw_ret, bool)
+                or not isinstance(raw_ret, int)
+                or not (1 <= raw_ret <= 3650)
+            ):
+                raise AppError.bad_request(
+                    "VALIDATION_ERROR",
+                    "Field 'retentionDays' must be an integer between 1 and 3650.",
+                )
+            pref.retention_days = raw_ret
         if "defaultMaskPii" in request.data:
-            pref.default_mask_pii = bool(request.data["defaultMaskPii"])
+            pref.default_mask_pii = _parse_strict_bool(
+                request.data["defaultMaskPii"], "defaultMaskPii"
+            )
         pref.save()
         return ok(serialize_preference(pref, _ai_status_summary(), _receiver_status_summary()))
 
@@ -701,10 +798,14 @@ class PurgeUserDataView(APIView):
             ImportFile.objects.filter(import_session__owner_id=owner_id).delete()
             sessions_deleted, _ = ImportSession.objects.filter(owner_id=owner_id).delete()
             convs_deleted, _ = Conversation.objects.filter(owner_id=owner_id).delete()
-            artifacts = list(Artifact.objects.filter(owner_id=owner_id))
-            for art in artifacts:
-                Path(art.storage_path).unlink(missing_ok=True)
+            artifact_paths = list(
+                Artifact.objects.filter(owner_id=owner_id).values_list("storage_path", flat=True)
+            )
             artifacts_deleted, _ = Artifact.objects.filter(owner_id=owner_id).delete()
+            if artifact_paths:
+                transaction.on_commit(
+                    lambda: [Path(p).unlink(missing_ok=True) for p in artifact_paths if p]
+                )
 
         return ok(
             {

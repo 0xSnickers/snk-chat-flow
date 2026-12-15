@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { getErrorMessage } from '@/core/http/apiError';
 import { commitImport, getImportPreview } from '@/features/chatflow/api/chatflowApi';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
@@ -46,7 +47,9 @@ export function ImportPreviewPage() {
   if (!data) {
     return (
       <div className="space-y-3">
-        <p className="text-sm text-destructive">未能加载导入预览。</p>
+        <p role="alert" className="text-sm text-destructive">
+          未能加载导入预览。
+        </p>
         <Button asChild variant="outline" size="sm">
           <Link to="/imports">返回接收中心</Link>
         </Button>
@@ -123,8 +126,8 @@ export function ImportPreviewPage() {
             </label>
           </div>
           {commitMutation.isError && (
-            <p className="text-xs text-destructive">
-              归档失败：{(commitMutation.error as Error).message}
+            <p role="alert" className="text-xs text-destructive">
+              归档失败：{getErrorMessage(commitMutation.error, '请稍后重试')}
             </p>
           )}
           <Button disabled={commitMutation.isPending} onClick={() => commitMutation.mutate()}>
@@ -139,7 +142,7 @@ export function ImportPreviewPage() {
         <div className="space-y-2">
           {messages.items.map((msg) => (
             <div
-              key={`${msg.sourcePath}-${msg.sourceOrdinal}`}
+              key={`${msg.artifactId ?? ''}-${msg.sourcePath}-${msg.sourceOrdinal}`}
               className="rounded border bg-background p-3 text-sm"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

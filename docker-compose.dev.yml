@@ -1,0 +1,28 @@
+# 本地开发覆盖配置：
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# 如需自动监听 LocalSend 接收目录：
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile watcher up --build
+
+x-dev-api-environment: &dev-api-env
+  DJANGO_DEBUG: "true"
+  DJANGO_SECRET_KEY: dev-only-django-secret-key-not-for-production
+  DJANGO_ALLOWED_HOSTS: "*"
+  DATABASE_URL: postgresql://chatflow:chatflow-dev-password@postgres:5432/chatflow
+  JWT_SECRET: dev-only-jwt-secret-change-me-in-production-32chars
+  COOKIE_SECURE: "false"
+  SEED_DEMO_USER: "true"
+  ALLOW_PUBLIC_REGISTRATION: "true"
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: chatflow-dev-password
+
+  api:
+    environment:
+      <<: *dev-api-env
+
+  watcher:
+    environment:
+      <<: *dev-api-env
+      CHATFLOW_WATCHER_OWNER_EMAIL: ${CHATFLOW_WATCHER_OWNER_EMAIL:-demo@example.com}

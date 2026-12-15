@@ -6,6 +6,7 @@ import time
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import close_old_connections
 
 from apps.intake.services.inbox_watcher import reconcile_inbox_for_owner
 from apps.users.models import User
@@ -47,12 +48,16 @@ class Command(BaseCommand):
         )
 
         while True:
-            report = reconcile_inbox_for_owner(owner=owner)
-            if report.ingested or report.failed:
-                self.stdout.write(
-                    f"Reconcile pass: ingested={report.ingested}, failed={len(report.failed)}, "
-                    f"skipped_existing={len(report.skipped_already_imported)}"
-                )
+            close_old_connections()
+            try:
+                report = reconcile_inbox_for_owner(owner=owner)
+                if report.ingested or report.failed:
+                    self.stdout.write(
+                        f"Reconcile pass: ingested={report.ingested}, failed={len(report.failed)}, "
+                        f"skipped_existing={len(report.skipped_already_imported)}"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                self.stderr.write(f"Inbox reconcile pass failed: {exc}")
             if options["once"]:
                 break
             time.sleep(interval)
