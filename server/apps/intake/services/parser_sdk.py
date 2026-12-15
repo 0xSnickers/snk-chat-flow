@@ -11,11 +11,13 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .zip_inspector import ExtractedTextUnit, InspectionResult
 
+DEFAULT_TIMEZONE_NAME = "Asia/Shanghai"
 FILE_HELPER_NAMES = {"文件传输助手", "File Transfer", "filehelper"}
 
 # Generic synthetic line headers supported for P0 synthetic testing:
@@ -33,6 +35,19 @@ HEADER_BLOCK_RE = re.compile(
 CONVERSATION_HEADER_RE = re.compile(r"^(?:群聊|会话|Conversation|Chat)[:：]\s*(?P<title>.+)$", re.I)
 ISO_HAS_SECONDS_RE = re.compile(r"[T ]\d{2}:\d{2}:\d{2}")
 ISO_HAS_TIME_RE = re.compile(r"[T ]\d{2}:\d{2}")
+
+
+def _resolve_tz(tz_name: str | None) -> tzinfo:
+    """Resolve an IANA timezone name with safe fallback to Asia/Shanghai then UTC."""
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name.strip())
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            pass
+    try:
+        return ZoneInfo(DEFAULT_TIMEZONE_NAME)
+    except (ZoneInfoNotFoundError, KeyError):
+        return UTC
 
 
 @dataclass(frozen=True)
@@ -90,10 +105,14 @@ class ChatParser(Protocol):
 
     def detect(self, inspection: InspectionResult) -> FormatMatch: ...
 
-    def parse(self, inspection: InspectionResult) -> Iterator[ParseEvent]: ...
+    def parse(
+        self, inspection: InspectionResult, default_tz: tzinfo = UTC
+    ) -> Iterator[ParseEvent]: ...
 
 
-def _parse_timestamp(raw: str | None) -> tuple[str | None, str]:
+def _parse_timestamp(
+    raw: str | None, default_tz: tzinfo = UTC
+) -> tuple[str | None, str]:
     if not raw:
         return None, "unknown"
     cleaned = raw.strip().replace("/", "-")
@@ -103,14 +122,19 @@ def _parse_timestamp(raw: str | None) -> tuple[str | None, str]:
         ("%Y-%m-%d", "day"),
     ):
         try:
-            dt = datetime.strptime(cleaned, fmt).replace(tzinfo=UTC)
+            dt = (
+                datetime.strptime(cleaned, fmt)
+                .replace(tzinfo=default_tz)
+                .astimezone(UTC)
+            )
             return dt.isoformat(), precision
         except ValueError:
             continue
     try:
         dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=UTC)
+            dt = dt.replace(tzinfo=default_tz)
+        dt = dt.astimezone(UTC)
         if ISO_HAS_SECONDS_RE.search(cleaned):
             precision = "second"
         elif ISO_HAS_TIME_RE.search(cleaned):
@@ -158,7 +182,9 @@ class SyntheticGenericChatParser:
             note="No readable text/JSON entries found; only archive structure recorded.",
         )
 
-    def parse(self, inspection: InspectionResult) -> Iterator[ParseEvent]:
+    def parse(
+        self, inspection: InspectionResult, default_tz: tzinfo = UTC
+    ) -> Iterator[ParseEvent]:
         match = self.detect(inspection)
         yield ParseEvent(
             kind="metadata",
@@ -183,12 +209,12 @@ class SyntheticGenericChatParser:
         total_parsed = 0
         for unit in inspection.text_units:
             if unit.source_path.lower().endswith(".json"):
-                for event in self._parse_json_unit(unit):
+                for event in self._parse_json_unit(unit, default_tz=default_tz):
                     if event.kind == "message":
                         total_parsed += 1
                     yield event
             else:
-                for event in self._parse_text_unit(unit):
+                for event in self._parse_text_unit(unit, default_tz=default_tz):
                     if event.kind == "message":
                         total_parsed += 1
                     yield event
@@ -197,7 +223,9 @@ class SyntheticGenericChatParser:
                 data={"sourcePath": unit.source_path, "processed": total_parsed},
             )
 
-    def _parse_json_unit(self, unit: ExtractedTextUnit) -> Iterator[ParseEvent]:
+    def _parse_json_unit(
+        self, unit: ExtractedTextUnit, default_tz: tzinfo = UTC
+    ) -> Iterator[ParseEvent]:
         try:
             payload = json.loads(unit.text)
         except json.JSONDecodeError as exc:
@@ -237,7 +265,9 @@ class SyntheticGenericChatParser:
             )
             warnings = [item_warn] if item_warn else []
             raw_time = item.get("rawTime") or item.get("timestamp")
-            iso_ts, precision = _parse_timestamp(str(raw_time) if raw_time else None)
+            iso_ts, precision = _parse_timestamp(
+                str(raw_time) if raw_time else None, default_tz=default_tz
+            )
             msg_type = item.get("type") or "text"
             content = str(item.get("content", ""))
             if msg_type == "merged" and not item.get("children") and not content.strip():
@@ -262,7 +292,9 @@ class SyntheticGenericChatParser:
             )
             yield ParseEvent(kind="message", data=dto.to_dict())
 
-    def _parse_text_unit(self, unit: ExtractedTextUnit) -> Iterator[ParseEvent]:
+    def _parse_text_unit(
+        self, unit: ExtractedTextUnit, default_tz: tzinfo = UTC
+    ) -> Iterator[ParseEvent]:
         normalized = unit.text.replace("\r\n", "\n").replace("\r", "\n")
         lines = normalized.split("\n")
 
@@ -301,7 +333,7 @@ class SyntheticGenericChatParser:
                 yield from flush_current()
                 ordinal += 1
                 raw_ts = inline_match.group("ts").strip()
-                iso_ts, precision = _parse_timestamp(raw_ts)
+                iso_ts, precision = _parse_timestamp(raw_ts, default_tz=default_tz)
                 sender = inline_match.group("sender").strip()
                 body = inline_match.group("body")
                 current = ParsedMessageDTO(
@@ -329,7 +361,7 @@ class SyntheticGenericChatParser:
                 yield from flush_current()
                 ordinal += 1
                 raw_ts = block_match.group("ts").strip()
-                iso_ts, precision = _parse_timestamp(raw_ts)
+                iso_ts, precision = _parse_timestamp(raw_ts, default_tz=default_tz)
                 sender = block_match.group("sender").strip()
                 current = ParsedMessageDTO(
                     conversation_title=conversation_title,

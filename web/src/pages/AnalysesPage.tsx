@@ -58,6 +58,8 @@ export function AnalysesPage() {
   const queryClient = useQueryClient();
 
   const [conversationId, setConversationId] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [templateType, setTemplateType] = useState<AnalysisTemplateType>('daily_brief');
   const [customPrompt, setCustomPrompt] = useState('');
   const [maskPiiOverride, setMaskPiiOverride] = useState<boolean | null>(null);
@@ -94,6 +96,8 @@ export function AnalysesPage() {
     mutationFn: () =>
       previewAnalysisScope({
         conversationId: conversationId || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
         maskPii,
       }),
     onSuccess: (data) => {
@@ -106,6 +110,8 @@ export function AnalysesPage() {
     mutationFn: () =>
       createAnalysis({
         conversationId: conversationId || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
         templateType,
         customPrompt: customPrompt.trim() || undefined,
         maskPii,
@@ -262,6 +268,35 @@ export function AnalysesPage() {
           </div>
         </div>
 
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground">开始日期（可选）</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setScopePreview(null);
+                setConsentConfirmed(false);
+              }}
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground">结束日期（可选）</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setScopePreview(null);
+                setConsentConfirmed(false);
+              }}
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+
         <div className="space-y-1">
           <label className="text-xs text-muted-foreground">自定义分析补充说明（可选）</label>
           <Input
@@ -318,10 +353,13 @@ export function AnalysesPage() {
                 </p>
                 <p className="text-xs text-muted-foreground">
                   脱敏：{scopePreview.maskPii ? '已开启' : '未开启'} · 附件：不包含
-                  {scopePreview.truncated && scopePreview.totalMatching !== undefined
-                    ? ` · 共匹配 ${scopePreview.totalMatching} 条，已截断`
-                    : ''}
                 </p>
+                {scopePreview.truncated && (
+                  <p role="alert" className="text-xs font-medium text-amber-700">
+                    共匹配 {scopePreview.totalMatching ?? scopePreview.messageCount}{' '}
+                    条，本次分析上限为 {scopePreview.messageCount} 条
+                  </p>
+                )}
               </div>
             </div>
 

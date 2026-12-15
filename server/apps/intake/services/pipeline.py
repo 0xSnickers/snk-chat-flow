@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
 
 from django.conf import settings
@@ -23,9 +23,10 @@ from apps.intake.models import (
     ImportState,
     MessageType,
     SourceChannel,
+    UserPreference,
 )
 
-from .parser_sdk import get_default_parser
+from .parser_sdk import _resolve_tz, get_default_parser
 from .zip_inspector import InspectionLimits, UnsafeArchiveError, inspect_bytes
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -82,17 +83,30 @@ def emit_event(session: ImportSession, event_type: str, payload: dict) -> Import
     )
 
 
-def inspect_diagnostic_upload(raw: bytes, filename: str) -> dict:
+def _get_owner_tz(owner_id) -> tzinfo:
+    """Resolve the owner's configured IANA timezone (default Asia/Shanghai)."""
+    tz_name = (
+        UserPreference.objects.filter(owner_id=owner_id)
+        .values_list("timezone_name", flat=True)
+        .first()
+        if owner_id
+        else None
+    )
+    return _resolve_tz(tz_name or "Asia/Shanghai")
+
+
+def inspect_diagnostic_upload(raw: bytes, filename: str, owner_id=None) -> dict:
     """P0 diagnostic endpoint: safe ZIP/text inspection + synthetic preview without persisting."""
     safe_filename = sanitize_filename(filename)
     limits = InspectionLimits.from_settings()
     inspection = inspect_bytes(raw, safe_filename, limits=limits)
     parser = get_default_parser()
+    default_tz = _get_owner_tz(owner_id)
 
     metadata: dict = {}
     warnings: list[dict] = []
     messages: list[dict] = []
-    for event in parser.parse(inspection):
+    for event in parser.parse(inspection, default_tz=default_tz):
         if event.kind == "metadata":
             metadata = event.data
         elif event.kind == "warning":
@@ -241,7 +255,8 @@ def ingest_bytes_into_session(
     ]
     adapter_meta: dict = {}
 
-    for event in parser.parse(inspection):
+    owner_tz = _get_owner_tz(session.owner_id)
+    for event in parser.parse(inspection, default_tz=owner_tz):
         if event.kind == "metadata":
             adapter_meta = event.data
         elif event.kind == "warning":

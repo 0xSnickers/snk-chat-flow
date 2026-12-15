@@ -7,6 +7,7 @@ import os
 import stat
 import time
 import zipfile
+from datetime import UTC
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -356,3 +357,136 @@ def test_public_registration_disabled_returns_403(client, settings):
     )
     assert resp.status_code == 403
     assert resp.json()["code"] == "REGISTRATION_DISABLED"
+
+
+@pytest.mark.django_db
+def test_naive_timestamps_use_owner_timezone_asia_shanghai(
+    client, auth_headers, demo_owner, tmp_path, settings
+):
+    from datetime import datetime
+
+    from apps.intake.models import UserPreference
+    from apps.intake.services.parser_sdk import _parse_timestamp, _resolve_tz
+
+    shanghai_tz = _resolve_tz("Asia/Shanghai")
+    iso_ts, precision = _parse_timestamp("2026-12-15 10:00:00", default_tz=shanghai_tz)
+    assert precision == "second"
+    assert datetime.fromisoformat(iso_ts) == datetime(2026, 12, 15, 2, 0, 0, tzinfo=UTC)
+
+    # Aware timestamp keeps its offset and converts to UTC
+    aware_iso, _ = _parse_timestamp("2026-12-15T10:00:00+09:00", default_tz=shanghai_tz)
+    assert datetime.fromisoformat(aware_iso) == datetime(
+        2026, 12, 15, 1, 0, 0, tzinfo=UTC
+    )
+
+    # End-to-end ingest with owner's UserPreference.timezone_name = Asia/Shanghai
+    settings.CHATFLOW_WORK_DIR = tmp_path / "work"
+    settings.CHATFLOW_ARTIFACT_DIR = tmp_path / "artifacts"
+    UserPreference.objects.update_or_create(
+        owner=demo_owner, defaults={"timezone_name": "Asia/Shanghai"}
+    )
+
+    session_id = client.post(
+        "/api/v1/chatflow/imports",
+        {"title": "TZ Parse Test"},
+        format="json",
+        **auth_headers,
+    ).json()["data"]["id"]
+
+    txt_bytes = "群聊: 时区测试\n2026-12-15 10:00:00 Alice: Morning\n".encode()
+    upload = SimpleUploadedFile("tz.txt", txt_bytes, content_type="text/plain")
+    up_resp = client.post(
+        f"/api/v1/chatflow/imports/{session_id}/files",
+        {"files": upload},
+        **auth_headers,
+    )
+    assert up_resp.status_code == 201
+
+    commit_resp = client.post(
+        f"/api/v1/chatflow/imports/{session_id}/commit",
+        {"conversationTitle": "时区测试"},
+        format="json",
+        **auth_headers,
+    )
+    assert commit_resp.status_code == 200
+
+    msg = ChatMessage.objects.get(owner=demo_owner, content="Morning")
+    assert msg.timestamp == datetime(2026, 12, 15, 2, 0, 0, tzinfo=UTC)
+
+
+@pytest.mark.django_db
+def test_messages_and_export_date_only_half_open_in_user_timezone(
+    client, auth_headers, demo_owner
+):
+    from datetime import datetime
+
+    from apps.intake.models import UserPreference
+
+    UserPreference.objects.update_or_create(
+        owner=demo_owner, defaults={"timezone_name": "Asia/Shanghai"}
+    )
+    art = Artifact.objects.create(
+        owner=demo_owner,
+        sha256="c" * 64,
+        original_filename="range.txt",
+        storage_path="/tmp/range.bin",
+    )
+    conv = Conversation.objects.create(owner=demo_owner, title="Range Group", source_confirmed=True)
+
+    rows = [
+        (1, datetime(2026, 12, 14, 15, 59, 0, tzinfo=UTC), "dec14-late"),
+        (2, datetime(2026, 12, 14, 16, 5, 0, tzinfo=UTC), "dec15-early"),
+        (3, datetime(2026, 12, 15, 15, 55, 0, tzinfo=UTC), "dec15-late"),
+        (4, datetime(2026, 12, 15, 16, 0, 0, tzinfo=UTC), "dec16-midnight"),
+    ]
+    for ordinal, ts, content in rows:
+        ChatMessage.objects.create(
+            owner=demo_owner,
+            conversation=conv,
+            source_artifact=art,
+            source_path="range.txt",
+            source_ordinal=ordinal,
+            sender_name="Alice",
+            timestamp=ts,
+            content=content,
+        )
+
+    # Half-open date-only interval in Asia/Shanghai: [2026-12-15 00:00+08, 2026-12-16 00:00+08)
+    list_resp = client.get(
+        "/api/v1/chatflow/messages",
+        {"conversationId": str(conv.id), "from": "2026-12-15", "to": "2026-12-15"},
+        **auth_headers,
+    )
+    assert list_resp.status_code == 200
+    items = list_resp.json()["data"]["items"]
+    assert [m["content"] for m in items] == ["dec15-early", "dec15-late"]
+
+    export_resp = client.get(
+        "/api/v1/chatflow/messages/export",
+        {
+            "conversationId": str(conv.id),
+            "exportFormat": "json",
+            "from": "2026-12-15",
+            "to": "2026-12-15",
+        },
+        **auth_headers,
+    )
+    assert export_resp.status_code == 200
+    exported = export_resp.json()
+    assert [m["content"] for m in exported] == ["dec15-early", "dec15-late"]
+
+    # Full ISO timestamps preserve inclusive gte/lte (attaching user tz when naive)
+    iso_resp = client.get(
+        "/api/v1/chatflow/messages",
+        {
+            "conversationId": str(conv.id),
+            "from": "2026-12-15T00:05:00",
+            "to": "2026-12-15T23:55:00",
+        },
+        **auth_headers,
+    )
+    assert iso_resp.status_code == 200
+    assert [m["content"] for m in iso_resp.json()["data"]["items"]] == [
+        "dec15-early",
+        "dec15-late",
+    ]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
@@ -281,3 +283,218 @@ def test_settings_patch_strict_validation(client, auth_headers):
     )
     assert bad_bool.status_code == 400
     assert bad_bool.json()["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.django_db
+def test_purge_expired_data_dry_run_and_live_run(
+    admin_token, tmp_path, django_capture_on_commit_callbacks
+):
+    from datetime import timedelta
+    from io import StringIO
+
+    from django.core.management import call_command
+    from django.utils import timezone
+
+    from apps.intake.models import (
+        AnalysisReport,
+        Artifact,
+        ChatMessage,
+        Conversation,
+        ImportFile,
+        ImportSession,
+        UserPreference,
+    )
+    from apps.users.seed import DEMO_USER
+
+    owner = User.objects.get(email=DEMO_USER["email"])
+    UserPreference.objects.update_or_create(
+        owner=owner, defaults={"retention_days": 30, "timezone_name": "Asia/Shanghai"}
+    )
+
+    old_dt = timezone.now() - timedelta(days=45)
+
+    expired_bin = tmp_path / "expired.bin"
+    expired_bin.write_bytes(b"expired-raw-payload")
+    fresh_bin = tmp_path / "fresh.bin"
+    fresh_bin.write_bytes(b"fresh-raw-payload")
+
+    old_art = Artifact.objects.create(
+        owner=owner,
+        sha256="1" * 64,
+        original_filename="old.txt",
+        storage_path=str(expired_bin),
+    )
+    fresh_art = Artifact.objects.create(
+        owner=owner,
+        sha256="2" * 64,
+        original_filename="fresh.txt",
+        storage_path=str(fresh_bin),
+    )
+
+    old_session = ImportSession.objects.create(owner=owner, title="Old Session")
+    fresh_session = ImportSession.objects.create(owner=owner, title="Fresh Session")
+    ImportFile.objects.create(
+        import_session=old_session, artifact=old_art, original_filename="old.txt"
+    )
+    ImportFile.objects.create(
+        import_session=fresh_session, artifact=fresh_art, original_filename="fresh.txt"
+    )
+
+    old_conv = Conversation.objects.create(owner=owner, title="Old Conv", source_confirmed=True)
+    fresh_conv = Conversation.objects.create(owner=owner, title="Fresh Conv", source_confirmed=True)
+
+    old_msg = ChatMessage.objects.create(
+        owner=owner,
+        conversation=old_conv,
+        import_session=old_session,
+        source_artifact=old_art,
+        source_path="old.txt",
+        source_ordinal=1,
+        content="expired message",
+    )
+    fresh_msg = ChatMessage.objects.create(
+        owner=owner,
+        conversation=fresh_conv,
+        import_session=fresh_session,
+        source_artifact=fresh_art,
+        source_path="fresh.txt",
+        source_ordinal=1,
+        content="fresh message",
+    )
+
+    old_report = AnalysisReport.objects.create(
+        owner=owner, conversation=old_conv, title="Old Report", consent_confirmed=True
+    )
+    fresh_report = AnalysisReport.objects.create(
+        owner=owner, conversation=fresh_conv, title="Fresh Report", consent_confirmed=True
+    )
+
+    # Backdate expired records
+    Artifact.objects.filter(pk=old_art.pk).update(created_at=old_dt)
+    ImportSession.objects.filter(pk=old_session.pk).update(created_at=old_dt)
+    Conversation.objects.filter(pk=old_conv.pk).update(created_at=old_dt)
+    ChatMessage.objects.filter(pk=old_msg.pk).update(created_at=old_dt)
+    AnalysisReport.objects.filter(pk=old_report.pk).update(created_at=old_dt)
+
+    # 1. Dry-run reports counts without deleting anything from DB or disk
+    dry_out = StringIO()
+    call_command(
+        "purge_expired_data",
+        "--dry-run",
+        "--owner-email",
+        owner.email,
+        stdout=dry_out,
+    )
+    dry_text = dry_out.getvalue()
+    assert "[DRY RUN]" in dry_text
+    assert "reports=1" in dry_text
+    assert "messages=1" in dry_text
+    assert "sessions=1" in dry_text
+    assert "conversations=1" in dry_text
+    assert "artifacts=1" in dry_text
+    assert AnalysisReport.objects.filter(pk=old_report.pk).exists()
+    assert ChatMessage.objects.filter(pk=old_msg.pk).exists()
+    assert ImportSession.objects.filter(pk=old_session.pk).exists()
+    assert Conversation.objects.filter(pk=old_conv.pk).exists()
+    assert Artifact.objects.filter(pk=old_art.pk).exists()
+    assert expired_bin.exists()
+
+    # 2. Live run deletes expired records and unlinks orphaned .bin while keeping fresh records
+    live_out = StringIO()
+    with django_capture_on_commit_callbacks(execute=True):
+        call_command(
+            "purge_expired_data",
+            "--owner-email",
+            owner.email,
+            stdout=live_out,
+        )
+    live_text = live_out.getvalue()
+    assert "[DRY RUN]" not in live_text
+    assert "reports=1" in live_text
+    assert "artifacts=1" in live_text
+
+    assert not AnalysisReport.objects.filter(pk=old_report.pk).exists()
+    assert not ChatMessage.objects.filter(pk=old_msg.pk).exists()
+    assert not ImportSession.objects.filter(pk=old_session.pk).exists()
+    assert not Conversation.objects.filter(pk=old_conv.pk).exists()
+    assert not Artifact.objects.filter(pk=old_art.pk).exists()
+    assert not expired_bin.exists()
+
+    assert AnalysisReport.objects.filter(pk=fresh_report.pk).exists()
+    assert ChatMessage.objects.filter(pk=fresh_msg.pk).exists()
+    assert ImportSession.objects.filter(pk=fresh_session.pk).exists()
+    assert Conversation.objects.filter(pk=fresh_conv.pk).exists()
+    assert Artifact.objects.filter(pk=fresh_art.pk).exists()
+    assert fresh_bin.exists()
+
+
+@pytest.mark.django_db
+def test_analysis_date_only_half_open_filtering_in_user_timezone(client, auth_headers):
+    from datetime import datetime
+
+    from apps.intake.models import Artifact, ChatMessage, Conversation, UserPreference
+    from apps.users.seed import DEMO_USER
+
+    owner = User.objects.get(email=DEMO_USER["email"])
+    UserPreference.objects.update_or_create(
+        owner=owner, defaults={"timezone_name": "Asia/Shanghai"}
+    )
+    art = Artifact.objects.create(
+        owner=owner,
+        sha256="b" * 64,
+        original_filename="tz.txt",
+        storage_path="/tmp/tz.bin",
+    )
+    conv = Conversation.objects.create(owner=owner, title="TZ Group", source_confirmed=True)
+
+    # Asia/Shanghai is UTC+8:
+    # 2026-12-14T15:59:00Z -> 2026-12-14 23:59:00+08:00 (Dec 14)
+    # 2026-12-14T16:05:00Z -> 2026-12-15 00:05:00+08:00 (Dec 15)
+    # 2026-12-15T15:55:00Z -> 2026-12-15 23:55:00+08:00 (Dec 15)
+    # 2026-12-15T16:00:00Z -> 2026-12-16 00:00:00+08:00 (Dec 16)
+    timestamps = [
+        (1, datetime(2026, 12, 14, 15, 59, 0, tzinfo=UTC), "Dec 14 late"),
+        (2, datetime(2026, 12, 14, 16, 5, 0, tzinfo=UTC), "Dec 15 early"),
+        (3, datetime(2026, 12, 15, 15, 55, 0, tzinfo=UTC), "Dec 15 late"),
+        (4, datetime(2026, 12, 15, 16, 0, 0, tzinfo=UTC), "Dec 16 midnight"),
+    ]
+    for ordinal, ts, text in timestamps:
+        ChatMessage.objects.create(
+            owner=owner,
+            conversation=conv,
+            source_artifact=art,
+            source_path="tz.txt",
+            source_ordinal=ordinal,
+            sender_name="Alice",
+            timestamp=ts,
+            content=text,
+        )
+
+    scope_resp = client.post(
+        "/api/v1/chatflow/analyses/preview-scope",
+        {
+            "conversationId": str(conv.id),
+            "dateFrom": "2026-12-15",
+            "dateTo": "2026-12-15",
+            "maskPii": False,
+        },
+        format="json",
+        **auth_headers,
+    )
+    assert scope_resp.status_code == 200
+    assert scope_resp.json()["data"]["messageCount"] == 2
+
+    create_resp = client.post(
+        "/api/v1/chatflow/analyses",
+        {
+            "conversationId": str(conv.id),
+            "templateType": "daily_brief",
+            "dateFrom": "2026-12-15",
+            "dateTo": "2026-12-15",
+            "consentConfirmed": True,
+        },
+        format="json",
+        **auth_headers,
+    )
+    assert create_resp.status_code == 201
+    assert create_resp.json()["data"]["messageCount"] == 2

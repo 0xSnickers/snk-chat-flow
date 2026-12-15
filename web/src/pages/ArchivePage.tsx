@@ -19,6 +19,9 @@ export function ArchivePage() {
   const [selectedConversationId, setSelectedConversationId] = useState<string>('');
   const [searchInput, setSearchInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [page, setPage] = useState(1);
   const [exportError, setExportError] = useState('');
 
   const conversationsQuery = useQuery({
@@ -27,18 +30,41 @@ export function ArchivePage() {
   });
 
   const messagesQuery = useQuery({
-    queryKey: ['chatflow', 'messages', selectedConversationId, appliedQuery],
+    queryKey: ['chatflow', 'messages', selectedConversationId, appliedQuery, dateFrom, dateTo, page],
     queryFn: () =>
       listMessages({
         conversationId: selectedConversationId || undefined,
         query: appliedQuery || undefined,
-        page: 1,
+        from: dateFrom || undefined,
+        to: dateTo || undefined,
+        page,
         limit: 100,
       }),
   });
 
   const conversations = conversationsQuery.data ?? [];
   const messages = messagesQuery.data?.items ?? [];
+  const pagination = messagesQuery.data?.pagination;
+
+  const handleSelectConversation = (id: string) => {
+    setSelectedConversationId(id);
+    setPage(1);
+  };
+
+  const handleApplySearch = () => {
+    setAppliedQuery(searchInput.trim());
+    setPage(1);
+  };
+
+  const handleDateFromChange = (value: string) => {
+    setDateFrom(value);
+    setPage(1);
+  };
+
+  const handleDateToChange = (value: string) => {
+    setDateTo(value);
+    setPage(1);
+  };
 
   const handleExport = async (fmt: 'json' | 'markdown' | 'txt') => {
     setExportError('');
@@ -46,6 +72,8 @@ export function ArchivePage() {
       await downloadArchiveExport(fmt, {
         conversationId: selectedConversationId || undefined,
         query: appliedQuery || undefined,
+        from: dateFrom || undefined,
+        to: dateTo || undefined,
       });
     } catch (err) {
       setExportError(getErrorMessage(err, '导出失败，请稍后重试'));
@@ -64,7 +92,7 @@ export function ArchivePage() {
           <h2 className="text-sm font-medium">会话列表（{conversations.length}）</h2>
           <button
             type="button"
-            onClick={() => setSelectedConversationId('')}
+            onClick={() => handleSelectConversation('')}
             className={`w-full rounded px-2.5 py-1.5 text-left text-sm ${
               selectedConversationId === '' ? 'bg-accent font-medium' : 'hover:bg-accent/50'
             }`}
@@ -75,7 +103,7 @@ export function ArchivePage() {
             <button
               key={conv.id}
               type="button"
-              onClick={() => setSelectedConversationId(conv.id)}
+              onClick={() => handleSelectConversation(conv.id)}
               className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-sm ${
                 selectedConversationId === conv.id ? 'bg-accent font-medium' : 'hover:bg-accent/50'
               }`}
@@ -87,32 +115,68 @@ export function ArchivePage() {
         </aside>
 
         <section className="lg:col-span-3 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4">
-            <div className="flex flex-1 gap-2 min-w-[220px]">
-              <Input
-                placeholder="搜索发送人或正文关键字…"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && setAppliedQuery(searchInput.trim())}
-              />
-              <Button size="sm" variant="outline" onClick={() => setAppliedQuery(searchInput.trim())}>
-                <Search className="mr-1 h-4 w-4" />
-                检索
-              </Button>
+          <div className="space-y-3 rounded-lg border bg-card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-1 gap-2 min-w-[220px]">
+                <Input
+                  placeholder="搜索发送人或正文关键字…"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleApplySearch()}
+                />
+                <Button size="sm" variant="outline" onClick={handleApplySearch}>
+                  <Search className="mr-1 h-4 w-4" />
+                  检索
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="sm" variant="outline" onClick={() => handleExport('json')}>
+                  <Download className="mr-1 h-3.5 w-3.5" />
+                  JSON
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => handleExport('markdown')}>
+                  <Download className="mr-1 h-3.5 w-3.5" />
+                  Markdown
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => handleExport('txt')}>
+                  <Download className="mr-1 h-3.5 w-3.5" />
+                  TXT
+                </Button>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              <Button size="sm" variant="outline" onClick={() => handleExport('json')}>
-                <Download className="mr-1 h-3.5 w-3.5" />
-                JSON
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => handleExport('markdown')}>
-                <Download className="mr-1 h-3.5 w-3.5" />
-                Markdown
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => handleExport('txt')}>
-                <Download className="mr-1 h-3.5 w-3.5" />
-                TXT
-              </Button>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span>开始日期</span>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => handleDateFromChange(e.target.value)}
+                  className="rounded-md border bg-background px-2.5 py-1.5 text-sm text-foreground"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span>结束日期</span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => handleDateToChange(e.target.value)}
+                  className="rounded-md border bg-background px-2.5 py-1.5 text-sm text-foreground"
+                />
+              </label>
+              {(dateFrom || dateTo) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                    setPage(1);
+                  }}
+                >
+                  清空日期
+                </Button>
+              )}
             </div>
           </div>
 
@@ -151,6 +215,32 @@ export function ArchivePage() {
                   )}
                 </div>
               ))
+            )}
+
+            {pagination && pagination.totalPages > 1 && (
+              <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground">
+                <span>
+                  第 {page} / {pagination.totalPages} 页
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={page >= pagination.totalPages}
+                    onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                  >
+                    下一页
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
         </section>

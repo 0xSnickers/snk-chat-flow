@@ -6,7 +6,11 @@ import { ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { getErrorMessage } from '@/core/http/apiError';
-import { commitImport, getImportPreview } from '@/features/chatflow/api/chatflowApi';
+import {
+  commitImport,
+  getImportPreview,
+  listConversations,
+} from '@/features/chatflow/api/chatflowApi';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 
 export function ImportPreviewPage() {
@@ -16,19 +20,29 @@ export function ImportPreviewPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
+  const [page, setPage] = useState(1);
+  const [targetConversationId, setTargetConversationId] = useState('');
   const [conversationTitle, setConversationTitle] = useState('');
   const [skipDuplicates, setSkipDuplicates] = useState(false);
 
   const previewQuery = useQuery({
-    queryKey: ['chatflow', 'import-preview', importId],
-    queryFn: () => getImportPreview(importId, 1, 100),
+    queryKey: ['chatflow', 'import-preview', importId, page],
+    queryFn: () => getImportPreview(importId, page, 100),
     enabled: Boolean(importId),
+  });
+
+  const conversationsQuery = useQuery({
+    queryKey: ['chatflow', 'conversations'],
+    queryFn: listConversations,
   });
 
   const commitMutation = useMutation({
     mutationFn: () =>
       commitImport(importId, {
-        conversationTitle: conversationTitle.trim() || undefined,
+        conversationId: targetConversationId || undefined,
+        conversationTitle: targetConversationId
+          ? undefined
+          : conversationTitle.trim() || undefined,
         skipDuplicates,
       }),
     onSuccess: () => {
@@ -39,6 +53,7 @@ export function ImportPreviewPage() {
   });
 
   const data = previewQuery.data;
+  const conversations = conversationsQuery.data ?? [];
 
   if (previewQuery.isLoading) {
     return <p className="text-sm text-muted-foreground">正在加载解析预览…</p>;
@@ -60,6 +75,7 @@ export function ImportPreviewPage() {
   const { session, detectedConversations, dateRange, messages, adapter } = data;
   const defaultTitle =
     detectedConversations.length === 1 ? detectedConversations[0] : session.title;
+  const { pagination } = messages;
 
   return (
     <div className="space-y-6">
@@ -73,8 +89,8 @@ export function ImportPreviewPage() {
           </Button>
           <h1 className="text-2xl font-semibold tracking-tight">{session.title}</h1>
           <p className="text-xs text-muted-foreground">
-            状态：{session.state} · 文件 {session.totalFiles} 个 · 消息 {messages.pagination.total}{' '}
-            条 · 重复候选 {session.duplicateCandidates} 条
+            状态：{session.state} · 文件 {session.totalFiles} 个 · 消息 {pagination.total} 条 ·
+            重复候选 {session.duplicateCandidates} 条
           </p>
         </div>
       </div>
@@ -109,14 +125,31 @@ export function ImportPreviewPage() {
           <h2 className="font-medium">人工确认来源并归档</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">确认会话/群聊名称</label>
-              <Input
-                placeholder={defaultTitle}
-                value={conversationTitle}
-                onChange={(e) => setConversationTitle(e.target.value)}
-              />
+              <label className="text-xs text-muted-foreground">归档目标会话</label>
+              <select
+                value={targetConversationId}
+                onChange={(e) => setTargetConversationId(e.target.value)}
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              >
+                <option value="">新建会话</option>
+                {conversations.map((conv) => (
+                  <option key={conv.id} value={conv.id}>
+                    {conv.title} ({conv.messageCount ?? 0} 条)
+                  </option>
+                ))}
+              </select>
             </div>
-            <label className="flex items-center gap-2 self-end pb-2 text-sm">
+            {!targetConversationId && (
+              <div className="space-y-1">
+                <label className="text-xs text-muted-foreground">确认会话/群聊名称</label>
+                <Input
+                  placeholder={defaultTitle}
+                  value={conversationTitle}
+                  onChange={(e) => setConversationTitle(e.target.value)}
+                />
+              </div>
+            )}
+            <label className="flex items-center gap-2 self-end pb-2 text-sm sm:col-span-2">
               <input
                 type="checkbox"
                 checked={skipDuplicates}
@@ -138,7 +171,9 @@ export function ImportPreviewPage() {
       )}
 
       <div className="rounded-lg border bg-card p-5 space-y-3">
-        <h2 className="font-medium">消息预览（当前显示 {messages.items.length} 条）</h2>
+        <h2 className="font-medium">
+          消息预览（当前显示 {messages.items.length} / {pagination.total} 条）
+        </h2>
         <div className="space-y-2">
           {messages.items.map((msg) => (
             <div
@@ -166,6 +201,32 @@ export function ImportPreviewPage() {
             </div>
           ))}
         </div>
+
+        {pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground">
+            <span>
+              第 {page} / {pagination.totalPages} 页
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                上一页
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page >= pagination.totalPages}
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              >
+                下一页
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

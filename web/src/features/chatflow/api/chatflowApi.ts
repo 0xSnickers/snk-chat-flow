@@ -233,13 +233,25 @@ export const listConversations = () => http.get<Conversation[]>('/chatflow/conve
 export const listMessages = (params: {
   conversationId?: string;
   query?: string;
+  from?: string;
+  to?: string;
   page?: number;
   limit?: number;
-}) => http.get<PageResult<ParsedMessage>>('/chatflow/messages', { params });
+}) =>
+  http.get<PageResult<ParsedMessage>>('/chatflow/messages', {
+    params: {
+      ...(params.conversationId ? { conversationId: params.conversationId } : {}),
+      ...(params.query ? { query: params.query } : {}),
+      ...(params.from ? { from: params.from } : {}),
+      ...(params.to ? { to: params.to } : {}),
+      ...(params.page !== undefined ? { page: params.page } : {}),
+      ...(params.limit !== undefined ? { limit: params.limit } : {}),
+    },
+  });
 
 export async function downloadArchiveExport(
   exportFormat: 'json' | 'markdown' | 'txt',
-  params: { conversationId?: string; query?: string } = {},
+  params: { conversationId?: string; query?: string; from?: string; to?: string } = {},
 ) {
   try {
     const response = await http.instance.get<Blob>('/chatflow/messages/export', {
@@ -247,6 +259,8 @@ export async function downloadArchiveExport(
         exportFormat,
         ...(params.conversationId ? { conversationId: params.conversationId } : {}),
         ...(params.query ? { query: params.query } : {}),
+        ...(params.from ? { from: params.from } : {}),
+        ...(params.to ? { to: params.to } : {}),
       },
       responseType: 'blob',
       timeout: 120_000,
@@ -269,8 +283,15 @@ export async function downloadArchiveExport(
 
 export const previewAnalysisScope = (payload: {
   conversationId?: string;
+  dateFrom?: string;
+  dateTo?: string;
   maskPii: boolean;
-}) => http.post<AnalysisScopePreview>('/chatflow/analyses/preview-scope', payload);
+}) =>
+  http.post<AnalysisScopePreview>('/chatflow/analyses/preview-scope', {
+    ...payload,
+    dateFrom: payload.dateFrom || undefined,
+    dateTo: payload.dateTo || undefined,
+  });
 
 export const listAnalyses = () => http.get<AnalysisReport[]>('/chatflow/analyses');
 
@@ -279,15 +300,25 @@ export const getAnalysis = (analysisId: string) =>
 
 export const createAnalysis = (payload: {
   conversationId?: string;
+  dateFrom?: string;
+  dateTo?: string;
   templateType: AnalysisTemplateType;
   customPrompt?: string;
   maskPii: boolean;
   consentConfirmed: boolean;
   title?: string;
 }) =>
-  http.post<AnalysisReport>('/chatflow/analyses', payload, {
-    timeout: 60_000,
-  });
+  http.post<AnalysisReport>(
+    '/chatflow/analyses',
+    {
+      ...payload,
+      dateFrom: payload.dateFrom || undefined,
+      dateTo: payload.dateTo || undefined,
+    },
+    {
+      timeout: 60_000,
+    },
+  );
 
 export const retryAnalysis = (analysisId: string) =>
   http.post<AnalysisReport>(`/chatflow/analyses/${analysisId}/retry`, undefined, {

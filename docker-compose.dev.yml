@@ -19,6 +19,8 @@ services:
       POSTGRES_PASSWORD: chatflow-dev-password
 
   api:
+    ports:
+      - "127.0.0.1:9000:9000"
     environment:
       <<: *dev-api-env
 

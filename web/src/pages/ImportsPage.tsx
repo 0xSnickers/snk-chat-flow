@@ -33,6 +33,7 @@ export function ImportsPage() {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [page, setPage] = useState(1);
   const [newTitle, setNewTitle] = useState('');
   const [activeImportId, setActiveImportId] = useState<string>('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -40,8 +41,8 @@ export function ImportsPage() {
   const [pendingDeleteSession, setPendingDeleteSession] = useState<ImportSession | null>(null);
 
   const importsQuery = useQuery({
-    queryKey: ['chatflow', 'imports'],
-    queryFn: () => listImports(1, 50),
+    queryKey: ['chatflow', 'imports', page],
+    queryFn: () => listImports(page, 50),
   });
 
   useEffect(() => {
@@ -95,6 +96,7 @@ export function ImportsPage() {
   });
 
   const sessions = importsQuery.data?.items ?? [];
+  const pagination = importsQuery.data?.pagination;
   const uploadableSessions = sessions.filter(
     (s) => s.state !== 'COMMITTED' && s.state !== 'CANCELLED',
   );
@@ -221,7 +223,7 @@ export function ImportsPage() {
 
       <div className="rounded-lg border bg-card p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="font-medium">导入任务历史（{sessions.length}）</h2>
+          <h2 className="font-medium">导入任务历史（{pagination?.total ?? sessions.length}）</h2>
           <Button size="sm" variant="ghost" onClick={() => importsQuery.refetch()}>
             <RefreshCw className="mr-1 h-3.5 w-3.5" />
             刷新
@@ -318,6 +320,32 @@ export function ImportsPage() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {pagination && pagination.totalPages > 1 && (
+          <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground">
+            <span>
+              第 {page} / {pagination.totalPages} 页
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                上一页
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page >= pagination.totalPages}
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              >
+                下一页
+              </Button>
+            </div>
           </div>
         )}
       </div>

@@ -12,18 +12,22 @@
 
 ```mermaid
 flowchart TD
-  A["React 19 + Vite + TypeScript (web/)"] -->|"/api/v1/*"| B["Django 5 + DRF (server/)"]
+  LAN["局域网设备浏览器 (http://宿主机IP:8080)"] --> N["Nginx 同源反向代理 (web/)"]
+  N -->|"静态资源 / SPA"| A["React 19 + Vite + TypeScript (web/)"]
+  N -->|"/api/* & SSE /api/v1/chatflow/events"| B["Django 5 + DRF (server/)"]
   C["LocalSend 宿主机接收目录 (只读)"] -->|"watch_inbox / 对账扫描"| B
   B --> D["安全 ZIP 检测器 (Zip-Slip/炸弹/深度限制)"]
   D --> E["Pluggable ChatParser SDK"]
   E --> F["预览确认与幂等归档 (PostgreSQL / SQLite)"]
   F --> G["P2 AI 分析工作台 (local-extractive / OpenAI-compatible)"]
-  B -->|"SSE /api/v1/chatflow/events"| A
 ```
 
 ```text
 snk-chat-flow/
 ├── web/                              # React 19 + Vite + TypeScript + Tailwind + shadcn/ui
+│   ├── Dockerfile                    # 多阶段构建（node:26-alpine + nginx:1.27-alpine）
+│   ├── nginx.conf                    # 同源反向代理（SPA 回退、/api/ 与 SSE 长连接透传）
+│   ├── .dockerignore                 # 容器构建忽略规则
 │   └── src/
 │       ├── features/chatflow/        # API 封装、类型、诊断与分析组件与单测
 │       └── pages/                    # Home / Diagnostics / Imports / ImportPreview / Archive / Analyses / Settings
@@ -37,8 +41,8 @@ snk-chat-flow/
 ├── docs/
 │   ├── localsend-host-setup.md       # LocalSend 宿主机接收目录与防火墙配置
 │   └── p0-test-matrix.md             # P0-01 ~ P0-07 双端真机验证矩阵与 Go/No-Go 模板
-├── docker-compose.yml                # 生产安全基线（强制密钥、共享数据卷、健康检查、可选 watcher profile）
-└── docker-compose.dev.yml            # 本地开发覆盖配置（开箱即用开发密钥与演示账号）
+├── docker-compose.yml                # 生产安全基线（强制密钥、Nginx 同源反代、内部 API、共享数据卷、可选 watcher）
+└── docker-compose.dev.yml            # 本地开发覆盖配置（开箱即用开发密钥、演示账号与 127.0.0.1:9000 API 调试端口）
 ```
 
 ## 已实现功能
@@ -89,14 +93,24 @@ npm run dev
 
 访问 `http://localhost:5173`，前端默认请求 `http://localhost:9000/api/v1`。
 
-### 3. Docker Compose 启动（本地开发 vs 生产）
+### 3. Docker Compose 启动与局域网访问（本地开发 vs 生产）
+
+Compose 内置 `web` 容器（基于 `nginx:1.27-alpine`），提供**同源反向代理**：前端静态页面与 `/api/*`（含 `/api/v1/chatflow/events` SSE 长连接）统一通过 `${CHATFLOW_WEB_PORT:-8080}` 对外暴露，生产模式下 `api` 仅在 Docker 内部网络可达。
+
+启动后，同一局域网内的手机或电脑可直接访问：
+
+```text
+http://<宿主机局域网IP>:8080
+```
+
+如需自定义对外端口，可通过 `CHATFLOW_WEB_PORT` 覆盖（默认 `8080`）。
 
 #### 本地开发（使用 `docker-compose.dev.yml` 覆盖配置）
 
-`docker-compose.dev.yml` 提供开箱即用的开发密钥与演示账号配置（`DJANGO_DEBUG=true`、`SEED_DEMO_USER=true`、`ALLOW_PUBLIC_REGISTRATION=true`）：
+`docker-compose.dev.yml` 提供开箱即用的开发密钥与演示账号配置（`DJANGO_DEBUG=true`、`SEED_DEMO_USER=true`、`ALLOW_PUBLIC_REGISTRATION=true`），并额外将 `api` 映射至 `127.0.0.1:9000` 以便本地直接调试接口：
 
 ```bash
-# 仅启动 PostgreSQL + Django API
+# 启动 PostgreSQL + Django API + Nginx 前端反代（局域网访问 :8080，本地 API 调试 :9000）
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 # 同时启用 LocalSend 接收目录自动监听（watcher profile）
@@ -106,16 +120,19 @@ LOCALSEND_INBOX_HOST_DIR=./.local-inbox \
 
 #### 生产部署（直接使用 `docker-compose.yml`）
 
-`docker-compose.yml` 默认关闭 `DJANGO_DEBUG`、`SEED_DEMO_USER` 与 `ALLOW_PUBLIC_REGISTRATION`，并强制要求注入 `POSTGRES_PASSWORD`、`DJANGO_SECRET_KEY`、`JWT_SECRET`（至少 32 字符）：
+`docker-compose.yml` 默认关闭 `DJANGO_DEBUG`、`SEED_DEMO_USER` 与 `ALLOW_PUBLIC_REGISTRATION`，隐藏 `api` 宿主机端口（全部经 `web` 同源反代），并强制要求注入 `POSTGRES_PASSWORD`、`DJANGO_SECRET_KEY`、`JWT_SECRET`（至少 32 字符）：
 
 ```bash
 export POSTGRES_PASSWORD="replace-with-strong-db-password"
 export DJANGO_SECRET_KEY="replace-with-strong-django-secret"
 export JWT_SECRET="replace-with-at-least-32-char-random-secret"
-export DJANGO_ALLOWED_HOSTS="127.0.0.1,localhost,chatflow.lan"
+# 将 <宿主机局域网IP> 替换为实际局域网地址或内网域名，以便局域网通过 http://<宿主机局域网IP>:8080 访问
+export DJANGO_ALLOWED_HOSTS="127.0.0.1,localhost,<宿主机局域网IP>,chatflow.lan"
 export LOCALSEND_INBOX_HOST_DIR="/path/to/localsend/inbox"
+# 可选：自定义前端反代端口（默认 8080）
+# export CHATFLOW_WEB_PORT=8080
 
-# 启动 PostgreSQL + Django API
+# 启动 PostgreSQL + Django API + Nginx 前端反代
 docker compose up -d --build
 
 # 如需自动监听 LocalSend 接收目录，额外启用 --profile watcher 并指定归属账号邮箱
@@ -123,7 +140,21 @@ export CHATFLOW_WATCHER_OWNER_EMAIL="owner@example.com"
 docker compose --profile watcher up -d --build
 ```
 
-### 4. 自动化检查
+### 4. 运维与过期数据清理
+
+支持通过管理命令清理过期的临时工作区与历史数据，建议先执行 `--dry-run` 预检再正式清理：
+
+```bash
+cd server
+
+# 仅预演并输出待清理统计，不执行删除
+uv run python manage.py purge_expired_data --dry-run
+
+# 确认无误后执行清理
+uv run python manage.py purge_expired_data
+```
+
+### 5. 自动化检查
 
 ```bash
 # 后端测试与代码规范

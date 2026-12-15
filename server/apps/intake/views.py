@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import available_timezones
 
@@ -48,6 +49,7 @@ from apps.intake.serializers import (
 from apps.intake.services.ai_analyzer import execute_analysis_report, preview_analysis_scope
 from apps.intake.services.inbox_watcher import reconcile_inbox_for_owner
 from apps.intake.services.pipeline import (
+    _get_owner_tz,
     commit_import_session,
     delete_import_session,
     emit_event,
@@ -107,13 +109,40 @@ def _parse_uuid(value, field_name: str) -> str | None:
         ) from exc
 
 
-def _parse_iso_dt(raw: str | None) -> datetime | None:
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_date_bound(
+    raw: str | None, user_tz: tzinfo, *, is_end: bool = False
+) -> tuple[datetime | None, bool]:
+    """Parse a date/datetime query bound in user_tz and return (utc_dt, is_exclusive).
+
+    Date-only strings (YYYY-MM-DD) are interpreted as half-open intervals in user_tz:
+    - start: >= YYYY-MM-DD 00:00:00 in user_tz (UTC), exclusive=False
+    - end:   < (YYYY-MM-DD + 1 day) 00:00:00 in user_tz (UTC), exclusive=True
+    Full ISO timestamps preserve inclusive >= / <= bounds, attaching user_tz if naive.
+    """
     if not raw:
-        return None
+        return None, False
+    cleaned = str(raw).strip()
+    if not cleaned:
+        return None, False
+    if _DATE_ONLY_RE.match(cleaned):
+        try:
+            d = date.fromisoformat(cleaned)
+        except ValueError:
+            return None, False
+        if is_end:
+            d = d + timedelta(days=1)
+        dt = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=user_tz).astimezone(UTC)
+        return dt, is_end
     try:
-        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
     except ValueError:
-        return None
+        return None, False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=user_tz)
+    return dt.astimezone(UTC), False
 
 
 def _get_owner_session(user_id: str, import_id) -> ImportSession | None:
@@ -190,7 +219,7 @@ class DiagnosticInspectView(APIView):
             )
         raw = uploaded.read()
         try:
-            report = inspect_diagnostic_upload(raw, uploaded.name)
+            report = inspect_diagnostic_upload(raw, uploaded.name, owner_id=request.user.user_id)
         except UnsafeArchiveError as exc:
             return Response(error_body(exc.code, exc.message), status=400)
         return ok(report)
@@ -478,6 +507,7 @@ def _filter_messages_by_params(
     query: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
+    date_to_exclusive: bool = False,
 ):
     qs = ChatMessage.objects.filter(owner_id=owner_id).select_related("conversation")
     if conversation_id:
@@ -488,18 +518,27 @@ def _filter_messages_by_params(
     if date_from:
         qs = qs.filter(timestamp__gte=date_from)
     if date_to:
-        qs = qs.filter(timestamp__lt=date_to)
+        if date_to_exclusive:
+            qs = qs.filter(timestamp__lt=date_to)
+        else:
+            qs = qs.filter(timestamp__lte=date_to)
     return qs
 
 
 def _filter_messages(request):
     conversation_id = _parse_uuid(request.query_params.get("conversationId"), "conversationId")
+    user_tz = _get_owner_tz(request.user.user_id)
+    date_from, _ = _parse_date_bound(request.query_params.get("from"), user_tz, is_end=False)
+    date_to, date_to_exclusive = _parse_date_bound(
+        request.query_params.get("to"), user_tz, is_end=True
+    )
     return _filter_messages_by_params(
         owner_id=request.user.user_id,
         conversation_id=conversation_id,
         query=request.query_params.get("query"),
-        date_from=_parse_iso_dt(request.query_params.get("from")),
-        date_to=_parse_iso_dt(request.query_params.get("to")),
+        date_from=date_from,
+        date_to=date_to,
+        date_to_exclusive=date_to_exclusive,
     )
 
 
@@ -579,8 +618,11 @@ class AnalysisScopePreviewView(APIView):
 
     def post(self, request):
         conv_id = _parse_uuid(request.data.get("conversationId"), "conversationId")
-        date_from = _parse_iso_dt(request.data.get("dateFrom"))
-        date_to = _parse_iso_dt(request.data.get("dateTo"))
+        user_tz = _get_owner_tz(request.user.user_id)
+        date_from, _ = _parse_date_bound(request.data.get("dateFrom"), user_tz, is_end=False)
+        date_to, date_to_exclusive = _parse_date_bound(
+            request.data.get("dateTo"), user_tz, is_end=True
+        )
         mask_pii = _parse_strict_bool(request.data.get("maskPii"), "maskPii", default=True)
 
         qs = _filter_messages_by_params(
@@ -588,6 +630,7 @@ class AnalysisScopePreviewView(APIView):
             conversation_id=conv_id,
             date_from=date_from,
             date_to=date_to,
+            date_to_exclusive=date_to_exclusive,
         )
         total_matching = qs.count()
         messages = list(qs[:500])
@@ -633,8 +676,11 @@ class AnalysisListCreateView(APIView):
         if template not in AnalysisTemplate.values:
             return Response(error_body("VALIDATION_ERROR", "Invalid templateType."), status=400)
 
-        date_from = _parse_iso_dt(request.data.get("dateFrom"))
-        date_to = _parse_iso_dt(request.data.get("dateTo"))
+        user_tz = _get_owner_tz(request.user.user_id)
+        date_from, _ = _parse_date_bound(request.data.get("dateFrom"), user_tz, is_end=False)
+        date_to, date_to_exclusive = _parse_date_bound(
+            request.data.get("dateTo"), user_tz, is_end=True
+        )
         mask_pii = _parse_strict_bool(request.data.get("maskPii"), "maskPii", default=True)
         custom_prompt = str(request.data.get("customPrompt") or "").strip()[:1000]
         title = (
@@ -648,6 +694,7 @@ class AnalysisListCreateView(APIView):
                 conversation_id=str(conversation.id) if conversation else None,
                 date_from=date_from,
                 date_to=date_to,
+                date_to_exclusive=date_to_exclusive,
             )[:500]
         )
         if not messages:
