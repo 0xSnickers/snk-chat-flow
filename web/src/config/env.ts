@@ -12,7 +12,7 @@ import {
  * 新增变量时同步更新 .env.example 和 src/vite-env.d.ts。
  */
 const envSchema = z.object({
-  VITE_APP_NAME: z.string().default('React App'),
+  VITE_APP_NAME: z.string().default('ChatFlow AI'),
   VITE_APP_ENV: appEnvSchema,
   VITE_APP_RELEASE: optionalStringEnv(),
   VITE_API_BASE_URL: z.string().default('/api'),

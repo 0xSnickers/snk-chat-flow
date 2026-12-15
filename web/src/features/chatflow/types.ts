@@ -27,7 +27,7 @@ export interface SystemStatus {
     inboxReady: boolean;
     publicUploadEnabled: boolean;
   };
-  ai?: {
+  ai: {
     provider: string;
     modelName: string;
     cloudKeyConfigured: boolean;
@@ -61,6 +61,7 @@ export interface InspectedEntry {
 
 export interface ParsedMessage {
   id?: string;
+  artifactId?: string;
   conversationId?: string | null;
   conversationTitle: string | null;
   senderName: string | null;
@@ -197,6 +198,8 @@ export interface Conversation {
 
 export interface AnalysisScopePreview {
   messageCount: number;
+  totalMatching?: number;
+  truncated?: boolean;
   estimatedChars: number;
   estimatedTokens: number;
   uniqueSenders: number;
@@ -241,7 +244,7 @@ export interface AnalysisReport {
   modelName: string;
   status: 'PENDING' | 'COMPLETED' | 'FAILED';
   messageCount: number;
-  result: AnalysisResultPayload;
+  result: Partial<AnalysisResultPayload>;
   usage: Record<string, unknown>;
   errorMessage: string;
   createdAt: string;

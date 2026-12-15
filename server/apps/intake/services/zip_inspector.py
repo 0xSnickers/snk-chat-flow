@@ -35,6 +35,7 @@ class InspectionLimits:
     max_entries: int = 5000
     max_depth: int = 8
     max_compression_ratio: int = 100
+    max_text_bytes: int = 50 * 1024 * 1024
 
     @classmethod
     def from_settings(cls) -> InspectionLimits:
@@ -46,6 +47,7 @@ class InspectionLimits:
             max_entries=getattr(settings, "CHATFLOW_MAX_ZIP_ENTRIES", 5000),
             max_depth=getattr(settings, "CHATFLOW_MAX_NESTING_DEPTH", 8),
             max_compression_ratio=getattr(settings, "CHATFLOW_MAX_COMPRESSION_RATIO", 100),
+            max_text_bytes=getattr(settings, "CHATFLOW_MAX_TEXT_BYTES", 50 * 1024 * 1024),
         )
 
 
@@ -55,6 +57,7 @@ class _SharedBudget:
 
     total_entries: int = 0
     total_uncompressed_bytes: int = 0
+    total_text_bytes: int = 0
     max_depth_seen: int = 0
 
 
@@ -229,6 +232,11 @@ def _read_entry_bounded(
                         f"Cumulative uncompressed size exceeds limit "
                         f"({limits.max_uncompressed_bytes} bytes).",
                     )
+                if info.compress_size == 0 and entry_read > 0:
+                    raise UnsafeArchiveError(
+                        "ARCHIVE_COMPRESSION_RATIO",
+                        f"Non-empty entry '{info.filename}' has zero compressed size.",
+                    )
                 if info.compress_size > 0 and entry_read > 1024:
                     ratio = entry_read / info.compress_size
                     if ratio > limits.max_compression_ratio:
@@ -314,6 +322,11 @@ def _inspect_zip_bytes(
                     "ARCHIVE_UNCOMPRESSED_LIMIT",
                     f"Declared entry size exceeds uncompressed limit for {info.filename}.",
                 )
+            if info.compress_size == 0 and info.file_size > 0:
+                raise UnsafeArchiveError(
+                    "ARCHIVE_COMPRESSION_RATIO",
+                    f"Non-empty entry '{info.filename}' has zero compressed size.",
+                )
             if info.compress_size > 0 and info.file_size > 1024:
                 declared_ratio = info.file_size / info.compress_size
                 if declared_ratio > limits.max_compression_ratio:
@@ -356,6 +369,13 @@ def _inspect_zip_bytes(
                 if _is_text_candidate(info.filename):
                     encoding, decoded = detect_encoding(entry_bytes)
                     if decoded is not None:
+                        budget.total_text_bytes += len(decoded.encode("utf-8"))
+                        if budget.total_text_bytes > limits.max_text_bytes:
+                            raise UnsafeArchiveError(
+                                "ARCHIVE_TEXT_MEMORY_LIMIT",
+                                f"Cumulative extracted text exceeds limit "
+                                f"({limits.max_text_bytes} bytes).",
+                            )
                         preview = decoded[:240]
                         text_units.append(
                             ExtractedTextUnit(
@@ -485,6 +505,12 @@ def inspect_bytes(
         raise UnsafeArchiveError(
             "UNSUPPORTED_FORMAT",
             "File is neither a valid ZIP archive nor a supported UTF-8/UTF-16/GB18030 text file.",
+        )
+
+    if len(decoded.encode("utf-8")) > limits.max_text_bytes:
+        raise UnsafeArchiveError(
+            "ARCHIVE_TEXT_MEMORY_LIMIT",
+            f"Extracted text exceeds limit ({limits.max_text_bytes} bytes).",
         )
 
     detected_kind = "json" if filename.lower().endswith(".json") else "text"

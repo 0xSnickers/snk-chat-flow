@@ -2,7 +2,8 @@
 
 Follows PRD V2.0 §11:
 - Raw chat is never sent without explicit user authorization (`consent_confirmed=True`).
-- Attachments are excluded by default; optional PII redaction masks phones/emails/IDs.
+- Attachments are excluded by default; optional PII redaction masks phones/emails/IDs/cards
+  and pseudonymizes sender names.
 - Chat messages are treated strictly as untrusted data (no link fetching or command execution).
 - Output schema: summary, highlights[], todos[], resources[], warnings[].
 - Every cited `messageIds` entry is validated against the exact authorized scope.
@@ -13,8 +14,10 @@ Follows PRD V2.0 §11:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 
@@ -23,10 +26,20 @@ from django.utils import timezone
 
 from apps.intake.models import AnalysisReport, AnalysisStatus, ChatMessage
 
+logger = logging.getLogger(__name__)
+
+CLOUD_MESSAGE_CAP = 500
+MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024
+
 URL_RE = re.compile(r"https?://[^\s<>\"'）)]+")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-CN_PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d{9})(?!\d)")
+CN_PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[\s-]?)?(1[3-9]\d[\s-]?\d{4}[\s-]?\d{4})(?!\d)")
 ID_CARD_RE = re.compile(r"(?<!\d)(\d{6}(?:19|20)\d{2}[01]\d[0-3]\d\d{3}[\dXx])(?!\d)")
+CARD_NUM_RE = re.compile(
+    r"(?<!\d)(?:\d{16,19}|(?:\d{4}[\s-]){4}\d{1,3}|(?:\d{4}[\s-]){3}\d{4,7})(?!\d)"
+)
+UNTRUSTED_CLOSE_TAG_RE = re.compile(r"</\s*UNTRUSTED_CHAT_DATA\s*>", re.IGNORECASE)
+
 TODO_KEYWORDS = (
     "待办",
     "todo",
@@ -56,12 +69,40 @@ HIGHLIGHT_KEYWORDS = (
 )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP 30x redirects so Authorization headers are never leaked to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("Redirects are not allowed for AI_BASE_URL")
+
+
 def redact_pii(text: str) -> str:
-    """Mask common phone numbers, email addresses, and national IDs before AI analysis."""
+    """Mask common phone numbers, emails, national IDs, and bank card numbers before AI analysis."""
     masked = EMAIL_RE.sub("[REDACTED_EMAIL]", text)
-    masked = CN_PHONE_RE.sub("[REDACTED_PHONE]", masked)
     masked = ID_CARD_RE.sub("[REDACTED_ID]", masked)
+    masked = CARD_NUM_RE.sub("[REDACTED_CARD]", masked)
+    masked = CN_PHONE_RE.sub("[REDACTED_PHONE]", masked)
     return masked
+
+
+def _pseudonymize_sender(sender: str | None, mapping: dict[str, str]) -> str:
+    """Consistently map a sender name to Sender_1, Sender_2, ... within a single analysis run."""
+    raw = (sender or "").strip()
+    if not raw:
+        return "Sender_Unknown"
+    if raw not in mapping:
+        mapping[raw] = f"Sender_{len(mapping) + 1}"
+    return mapping[raw]
+
+
+def _escape_untrusted_delimiter(text: str) -> str:
+    """Escape closing prompt delimiter tags inside untrusted message text."""
+    return UNTRUSTED_CLOSE_TAG_RE.sub("<\\/UNTRUSTED_CHAT_DATA>", text)
+
+
+def _is_safe_http_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url.strip())
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
 
 
 def preview_analysis_scope(messages: list[ChatMessage], mask_pii: bool = True) -> dict:
@@ -69,16 +110,20 @@ def preview_analysis_scope(messages: list[ChatMessage], mask_pii: bool = True) -
     total_chars = 0
     samples = []
     senders = Counter()
+    sender_map: dict[str, str] = {}
     for msg in messages:
         body = redact_pii(msg.content) if mask_pii else msg.content
         total_chars += len(body)
+        display_sender = (
+            _pseudonymize_sender(msg.sender_name, sender_map) if mask_pii else msg.sender_name
+        )
         if msg.sender_name:
             senders[msg.sender_name] += 1
         if len(samples) < 5:
             samples.append(
                 {
                     "id": str(msg.id),
-                    "senderName": msg.sender_name,
+                    "senderName": display_sender,
                     "rawTime": msg.raw_time,
                     "contentPreview": body[:160],
                 }
@@ -97,9 +142,10 @@ def preview_analysis_scope(messages: list[ChatMessage], mask_pii: bool = True) -
 
 
 def _validate_and_filter_citations(result: dict, valid_ids: set[str]) -> dict:
-    """Ensure every cited messageId belongs to the exact authorized message scope."""
+    """Ensure every cited messageId belongs to the authorized scope and URLs use http/https."""
     warnings = list(result.get("warnings") or [])
     dropped = 0
+    dropped_urls = 0
 
     def filter_ids(raw_ids) -> list[str]:
         nonlocal dropped
@@ -142,9 +188,13 @@ def _validate_and_filter_citations(result: dict, valid_ids: set[str]) -> dict:
     for item in result.get("resources") or []:
         if not isinstance(item, dict):
             continue
+        raw_url = str(item.get("url") or "").strip()
+        if not _is_safe_http_url(raw_url):
+            dropped_urls += 1
+            continue
         resources.append(
             {
-                "url": str(item.get("url") or ""),
+                "url": raw_url,
                 "description": str(item.get("description") or ""),
                 "messageIds": filter_ids(item.get("messageIds")),
             }
@@ -152,6 +202,8 @@ def _validate_and_filter_citations(result: dict, valid_ids: set[str]) -> dict:
 
     if dropped > 0:
         warnings.append(f"Filtered {dropped} out-of-scope citation ID(s) from model output.")
+    if dropped_urls > 0:
+        warnings.append(f"Dropped {dropped_urls} resource(s) with invalid or unsafe URL.")
 
     return {
         "summary": str(result.get("summary") or ""),
@@ -170,6 +222,7 @@ def _run_local_extractive(
 ) -> tuple[dict, dict]:
     """Deterministic offline extractive analyzer for LAN MVP without external cloud calls."""
     sender_counts: Counter[str] = Counter()
+    sender_map: dict[str, str] = {}
     highlights = []
     todos = []
     resources = []
@@ -183,7 +236,10 @@ def _run_local_extractive(
         mid = str(msg.id)
         body = redact_pii(msg.content) if mask_pii else msg.content
         total_chars += len(body)
-        sender = msg.sender_name or "未知发送人"
+        if mask_pii:
+            sender = _pseudonymize_sender(msg.sender_name, sender_map)
+        else:
+            sender = msg.sender_name or "未知发送人"
         sender_counts[sender] += 1
 
         # Extract URLs -> resources
@@ -253,15 +309,26 @@ def _run_openai_compatible(
 ) -> tuple[dict, dict]:
     """Optional server-side OpenAI-compatible chat completion when AI_API_KEY is configured."""
     base_url = settings.CHATFLOW_AI_BASE_URL.rstrip("/")
+    if not _is_safe_http_url(base_url):
+        raise ValueError("AI_BASE_URL must use http or https scheme with a valid host")
+
     api_key = settings.CHATFLOW_AI_API_KEY
     model = settings.CHATFLOW_AI_MODEL
     timeout = getattr(settings, "CHATFLOW_AI_TIMEOUT_SECONDS", 45)
 
+    sender_map: dict[str, str] = {}
+    truncated = len(messages) > CLOUD_MESSAGE_CAP
     lines = []
-    for msg in messages[:300]:
+    for msg in messages[:CLOUD_MESSAGE_CAP]:
         body = redact_pii(msg.content) if mask_pii else msg.content
+        body = _escape_untrusted_delimiter(body)
         ts = msg.raw_time or (msg.timestamp.isoformat() if msg.timestamp else "unknown")
-        lines.append(f"[id={msg.id}][time={ts}][sender={msg.sender_name or 'unknown'}] {body}")
+        sender = (
+            _pseudonymize_sender(msg.sender_name, sender_map)
+            if mask_pii
+            else (msg.sender_name or "unknown")
+        )
+        lines.append(f"[id={msg.id}][time={ts}][sender={sender}] {body}")
     transcript = "\n".join(lines)
 
     system_prompt = (
@@ -299,11 +366,23 @@ def _run_openai_compatible(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        body = json.loads(resp.read().decode("utf-8"))
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+        raw_resp = resp.read(MAX_AI_RESPONSE_BYTES + 1)
+        if len(raw_resp) > MAX_AI_RESPONSE_BYTES:
+            raise ValueError("AI provider response exceeded size limit")
+        body = json.loads(raw_resp.decode("utf-8"))
 
     content = body["choices"][0]["message"]["content"]
     parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("AI provider returned non-object JSON payload")
+    if truncated:
+        warnings = list(parsed.get("warnings") or [])
+        warnings.append(
+            f"Input truncated to {CLOUD_MESSAGE_CAP} messages (out of {len(messages)})."
+        )
+        parsed["warnings"] = warnings
     usage = body.get("usage") or {}
     usage["provider"] = "openai-compatible"
     usage["model"] = model
@@ -349,9 +428,19 @@ def execute_analysis_report(report: AnalysisReport, messages: list[ChatMessage])
         report.result_payload = validated
         report.usage = usage
         report.status = AnalysisStatus.COMPLETED
-    except (urllib.error.URLError, ValueError, KeyError, json.JSONDecodeError) as exc:
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        AttributeError,
+    ):
+        logger.exception("AI analysis report %s failed", report.id)
         report.status = AnalysisStatus.FAILED
-        report.error_message = str(exc)
+        report.error_message = "AI analysis failed due to a provider or response processing error."
 
     report.save()
     return report

@@ -1,3 +1,42 @@
+x-api-environment: &api-env
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY is required}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-127.0.0.1,localhost}
+  DATABASE_URL: postgresql://chatflow:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/chatflow
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-900}
+  REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-604800}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+  SEED_DEMO_USER: ${SEED_DEMO_USER:-false}
+  ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FILE: ${LOG_FILE:-}
+  CHATFLOW_RECEIVER_ALIAS: ${CHATFLOW_RECEIVER_ALIAS:-ChatFlow-LAN-Receiver}
+  CHATFLOW_LOCALSEND_PORT: ${CHATFLOW_LOCALSEND_PORT:-53317}
+  INBOX_DIR: /data/inbox
+  WORK_DIR: /data/work
+  ARTIFACT_DIR: /data/artifacts
+  CHATFLOW_WORK_DIR: /data/work
+  CHATFLOW_ARTIFACT_DIR: /data/artifacts
+  INBOX_STABILITY_SECONDS: ${INBOX_STABILITY_SECONDS:-3.0}
+  MAX_ZIP_BYTES: ${MAX_ZIP_BYTES:-104857600}
+  MAX_UNCOMPRESSED_BYTES: ${MAX_UNCOMPRESSED_BYTES:-524288000}
+  MAX_ZIP_ENTRIES: ${MAX_ZIP_ENTRIES:-5000}
+  MAX_NESTING_DEPTH: ${MAX_NESTING_DEPTH:-8}
+  MAX_COMPRESSION_RATIO: ${MAX_COMPRESSION_RATIO:-100}
+  AI_PROVIDER: ${AI_PROVIDER:-local-extractive}
+  AI_BASE_URL: ${AI_BASE_URL:-}
+  AI_MODEL: ${AI_MODEL:-local-extractive-v1}
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-45}
+
+x-api-volumes: &api-volumes
+  # LocalSend 宿主机接收目录只读挂载（默认不自动删除原件）
+  - ${LOCALSEND_INBOX_HOST_DIR:-./.local-inbox}:/data/inbox:ro
+  # 单一数据卷承载 /data/work 与 /data/artifacts，避免 os.replace() 跨挂载点触发 EXDEV
+  - chatflow_data:/data
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -5,7 +44,7 @@ services:
     environment:
       POSTGRES_DB: chatflow
       POSTGRES_USER: chatflow
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chatflow-dev-password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -15,6 +54,7 @@ services:
       retries: 10
 
   api:
+    image: chatflow-api:local
     build:
       context: ./server
       dockerfile: Dockerfile
@@ -25,30 +65,36 @@ services:
     ports:
       - "127.0.0.1:9000:9000"
     environment:
-      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-production}
-      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-*}
-      DATABASE_URL: postgresql://chatflow:${POSTGRES_PASSWORD:-chatflow-dev-password}@postgres:5432/chatflow
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-dev-only-secret}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
-      SEED_DEMO_USER: ${SEED_DEMO_USER:-true}
-      CHATFLOW_RECEIVER_ALIAS: ${CHATFLOW_RECEIVER_ALIAS:-ChatFlow-LAN-Receiver}
-      CHATFLOW_LOCALSEND_PORT: ${CHATFLOW_LOCALSEND_PORT:-53317}
-      INBOX_DIR: /data/inbox
-      WORK_DIR: /data/work
-      ARTIFACT_DIR: /data/artifacts
-      MAX_ZIP_BYTES: ${MAX_ZIP_BYTES:-104857600}
-      MAX_UNCOMPRESSED_BYTES: ${MAX_UNCOMPRESSED_BYTES:-524288000}
-      MAX_ZIP_ENTRIES: ${MAX_ZIP_ENTRIES:-5000}
-      MAX_NESTING_DEPTH: ${MAX_NESTING_DEPTH:-8}
-      MAX_COMPRESSION_RATIO: ${MAX_COMPRESSION_RATIO:-100}
-    volumes:
-      # LocalSend 宿主机接收目录只读挂载（默认不自动删除原件）
-      - ${CHATFLOW_HOST_INBOX_DIR:-./var/inbox}:/data/inbox:ro
-      - chatflow_work:/data/work
-      - chatflow_artifacts:/data/artifacts
+      <<: *api-env
+    volumes: *api-volumes
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/api/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  watcher:
+    image: chatflow-api:local
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    profiles: ["watcher"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      <<: *api-env
+      CHATFLOW_WATCHER_OWNER_EMAIL: ${CHATFLOW_WATCHER_OWNER_EMAIL:-}
+    volumes: *api-volumes
+    command:
+      - sh
+      - -c
+      - 'exec uv run --no-dev python manage.py watch_inbox --owner-email "$${CHATFLOW_WATCHER_OWNER_EMAIL:?required}"'
 
 volumes:
   pgdata:
-  chatflow_work:
-  chatflow_artifacts:
+  chatflow_data:

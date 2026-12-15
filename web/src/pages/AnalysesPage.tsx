@@ -1,16 +1,27 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Download, Eye, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { Download, Eye, RotateCcw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { getErrorMessage } from '@/core/http/apiError';
 import {
   createAnalysis,
   deleteAnalysis,
   getAnalysis,
+  getUserSettings,
   listAnalyses,
   listConversations,
   previewAnalysisScope,
+  retryAnalysis,
 } from '@/features/chatflow/api/chatflowApi';
 import type {
   AnalysisReport,
@@ -28,6 +39,19 @@ const TEMPLATE_OPTIONS: Array<{ value: AnalysisTemplateType; label: string }> = 
   { value: 'custom', label: '自定义分析 Prompt' },
 ];
 
+/** 仅允许 http/https 外链，阻止 javascript:/data: 等协议导致的 XSS。 */
+export function getSafeExternalUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function AnalysesPage() {
   const { t } = useTranslation();
   useDocumentTitle(t('nav.analyses'));
@@ -36,11 +60,19 @@ export function AnalysesPage() {
   const [conversationId, setConversationId] = useState('');
   const [templateType, setTemplateType] = useState<AnalysisTemplateType>('daily_brief');
   const [customPrompt, setCustomPrompt] = useState('');
-  const [maskPii, setMaskPii] = useState(true);
+  const [maskPiiOverride, setMaskPiiOverride] = useState<boolean | null>(null);
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [scopePreview, setScopePreview] = useState<AnalysisScopePreview | null>(null);
-  const [activeReport, setActiveReport] = useState<AnalysisReport | null>(null);
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [pendingDeleteReport, setPendingDeleteReport] = useState<AnalysisReport | null>(null);
   const [highlightedMessage, setHighlightedMessage] = useState<ParsedMessage | null>(null);
+
+  const settingsQuery = useQuery({
+    queryKey: ['chatflow', 'settings'],
+    queryFn: getUserSettings,
+  });
+
+  const maskPii = maskPiiOverride ?? settingsQuery.data?.defaultMaskPii ?? true;
 
   const conversationsQuery = useQuery({
     queryKey: ['chatflow', 'conversations'],
@@ -50,6 +82,12 @@ export function AnalysesPage() {
   const reportsQuery = useQuery({
     queryKey: ['chatflow', 'analyses'],
     queryFn: listAnalyses,
+  });
+
+  const detailQuery = useQuery({
+    queryKey: ['chatflow', 'analysis', selectedReportId],
+    queryFn: () => getAnalysis(selectedReportId!),
+    enabled: Boolean(selectedReportId),
   });
 
   const previewMutation = useMutation({
@@ -74,32 +112,50 @@ export function AnalysesPage() {
         consentConfirmed,
       }),
     onSuccess: (report) => {
-      setActiveReport(report);
+      setSelectedReportId(report.id);
+      queryClient.setQueryData(['chatflow', 'analysis', report.id], report);
       setHighlightedMessage(null);
       setConsentConfirmed(false);
       queryClient.invalidateQueries({ queryKey: ['chatflow', 'analyses'] });
     },
   });
 
-  const detailMutation = useMutation({
-    mutationFn: (id: string) => getAnalysis(id),
+  const retryMutation = useMutation({
+    mutationFn: (id: string) => retryAnalysis(id),
     onSuccess: (report) => {
-      setActiveReport(report);
+      setSelectedReportId(report.id);
+      queryClient.setQueryData(['chatflow', 'analysis', report.id], report);
       setHighlightedMessage(null);
+      queryClient.invalidateQueries({ queryKey: ['chatflow', 'analyses'] });
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: deleteAnalysis,
     onSuccess: (_res, deletedId) => {
-      if (activeReport?.id === deletedId) {
-        setActiveReport(null);
+      setPendingDeleteReport(null);
+      if (selectedReportId === deletedId) {
+        setSelectedReportId(null);
+        setHighlightedMessage(null);
       }
+      queryClient.removeQueries({ queryKey: ['chatflow', 'analysis', deletedId] });
       queryClient.invalidateQueries({ queryKey: ['chatflow', 'analyses'] });
     },
   });
 
+  const activeReport = detailQuery.data ?? null;
+  const activeSummary = activeReport?.result?.summary ?? '';
+  const activeHighlights = activeReport?.result?.highlights ?? [];
+  const activeTodos = activeReport?.result?.todos ?? [];
+  const activeResources = activeReport?.result?.resources ?? [];
+  const activeWarnings = activeReport?.result?.warnings ?? [];
+
   const handleExportMarkdown = (report: AnalysisReport) => {
+    const highlights = report.result?.highlights ?? [];
+    const todos = report.result?.todos ?? [];
+    const resources = report.result?.resources ?? [];
+    const summary = report.result?.summary ?? '';
+
     const lines = [
       `# ${report.title}`,
       '',
@@ -108,19 +164,19 @@ export function AnalysesPage() {
       `- 脱敏状态：${report.maskPii ? '已开启脱敏' : '未脱敏'}`,
       '',
       '## 摘要',
-      report.result.summary,
+      summary,
       '',
       '## 重要信息',
-      ...report.result.highlights.map((h) => `- **${h.title}**：${h.detail}`),
+      ...highlights.map((h) => `- **${h.title}**：${h.detail}`),
       '',
       '## 待办事项',
-      ...report.result.todos.map(
+      ...todos.map(
         (td) =>
           `- [ ] ${td.task}（负责人：${td.assignee ?? '未指定'}，截止：${td.dueDate ?? '未指定'}）`,
       ),
       '',
       '## 链接资源',
-      ...report.result.resources.map((r) => `- ${r.url} — ${r.description}`),
+      ...resources.map((r) => `- ${r.url} — ${r.description}`),
     ];
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -191,7 +247,10 @@ export function AnalysesPage() {
             <label className="text-xs text-muted-foreground">分析模板</label>
             <select
               value={templateType}
-              onChange={(e) => setTemplateType(e.target.value as AnalysisTemplateType)}
+              onChange={(e) => {
+                setTemplateType(e.target.value as AnalysisTemplateType);
+                setConsentConfirmed(false);
+              }}
               className="w-full rounded-md border bg-background px-3 py-2 text-sm"
             >
               {TEMPLATE_OPTIONS.map((opt) => (
@@ -208,7 +267,10 @@ export function AnalysesPage() {
           <Input
             placeholder="例如：重点关注发布时间节点与风险项"
             value={customPrompt}
-            onChange={(e) => setCustomPrompt(e.target.value)}
+            onChange={(e) => {
+              setCustomPrompt(e.target.value);
+              setConsentConfirmed(false);
+            }}
           />
         </div>
 
@@ -218,8 +280,9 @@ export function AnalysesPage() {
               type="checkbox"
               checked={maskPii}
               onChange={(e) => {
-                setMaskPii(e.target.checked);
+                setMaskPiiOverride(e.target.checked);
                 setScopePreview(null);
+                setConsentConfirmed(false);
               }}
             />
             <span>分析前自动脱敏手机号、邮箱与身份证号（附件默认不发送）</span>
@@ -235,6 +298,15 @@ export function AnalysesPage() {
           </Button>
         </div>
 
+        {previewMutation.isError && (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          >
+            范围预览失败：{getErrorMessage(previewMutation.error, '请稍后重试')}
+          </div>
+        )}
+
         {scopePreview && (
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 text-sm">
             <div className="flex items-start gap-2">
@@ -246,13 +318,20 @@ export function AnalysesPage() {
                 </p>
                 <p className="text-xs text-muted-foreground">
                   脱敏：{scopePreview.maskPii ? '已开启' : '未开启'} · 附件：不包含
+                  {scopePreview.truncated && scopePreview.totalMatching !== undefined
+                    ? ` · 共匹配 ${scopePreview.totalMatching} 条，已截断`
+                    : ''}
                 </p>
               </div>
             </div>
 
             {scopePreview.samples.length > 0 && (
               <div className="space-y-1 rounded bg-background/80 p-3 text-xs">
-                <p className="font-medium text-muted-foreground">脱敏后样本预览（前 5 条）：</p>
+                <p className="font-medium text-muted-foreground">
+                  {scopePreview.maskPii
+                    ? '脱敏后样本预览（前 5 条）：'
+                    : '原始样本预览（未脱敏，前 5 条）：'}
+                </p>
                 {scopePreview.samples.map((s) => (
                   <p key={s.id} className="truncate">
                     [{s.rawTime ?? '未知'}] {s.senderName ?? '未知'}：{s.contentPreview}
@@ -283,11 +362,32 @@ export function AnalysesPage() {
         )}
 
         {createMutation.isError && (
-          <p className="text-xs text-destructive">
-            分析失败：{(createMutation.error as Error).message}
-          </p>
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          >
+            分析失败：{getErrorMessage(createMutation.error, '请稍后重试')}
+          </div>
         )}
       </div>
+
+      {deleteMutation.isError && (
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+        >
+          删除报告失败：{getErrorMessage(deleteMutation.error, '请稍后重试')}
+        </div>
+      )}
+
+      {retryMutation.isError && (
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+        >
+          重试分析失败：{getErrorMessage(retryMutation.error, '请稍后重试')}
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-lg border bg-card p-4 space-y-2">
@@ -300,12 +400,15 @@ export function AnalysesPage() {
                 <div
                   key={r.id}
                   className={`flex items-center justify-between rounded border p-2.5 text-sm ${
-                    activeReport?.id === r.id ? 'border-primary bg-accent/40' : ''
+                    selectedReportId === r.id ? 'border-primary bg-accent/40' : ''
                   }`}
                 >
                   <button
                     type="button"
-                    onClick={() => detailMutation.mutate(r.id)}
+                    onClick={() => {
+                      setSelectedReportId(r.id);
+                      setHighlightedMessage(null);
+                    }}
                     className="min-w-0 flex-1 text-left"
                   >
                     <p className="truncate font-medium">{r.title}</p>
@@ -316,7 +419,8 @@ export function AnalysesPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => deleteMutation.mutate(r.id)}
+                    disabled={deleteMutation.isPending}
+                    onClick={() => setPendingDeleteReport(r)}
                     aria-label="删除报告"
                   >
                     <Trash2 className="h-4 w-4 text-destructive" />
@@ -328,7 +432,18 @@ export function AnalysesPage() {
         </div>
 
         <div className="lg:col-span-2 space-y-4">
-          {!activeReport ? (
+          {detailQuery.isError ? (
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+            >
+              加载报告详情失败：{getErrorMessage(detailQuery.error, '请稍后重试')}
+            </div>
+          ) : detailQuery.isLoading ? (
+            <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">
+              正在加载分析报告…
+            </div>
+          ) : !activeReport ? (
             <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">
               选择左侧历史报告，或完成上方范围预览与授权后生成新报告。
             </div>
@@ -339,7 +454,7 @@ export function AnalysesPage() {
                   <h2 className="text-lg font-semibold">{activeReport.title}</h2>
                   <p className="text-xs text-muted-foreground">
                     引擎：{activeReport.provider} ({activeReport.modelName}) · 覆盖{' '}
-                    {activeReport.messageCount} 条消息
+                    {activeReport.messageCount} 条消息 · 状态：{activeReport.status}
                   </p>
                 </div>
                 <Button
@@ -352,23 +467,47 @@ export function AnalysesPage() {
                 </Button>
               </div>
 
-              {activeReport.result.warnings?.length > 0 && (
-                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-muted-foreground">
-                  {activeReport.result.warnings.join(' ')}
+              {activeReport.status === 'FAILED' && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+                >
+                  <span>分析执行失败：{activeReport.errorMessage || '未知错误'}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={retryMutation.isPending}
+                    onClick={() => retryMutation.mutate(activeReport.id)}
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                    {retryMutation.isPending ? '重试中…' : '重试分析'}
+                  </Button>
                 </div>
               )}
 
-              <div className="space-y-1">
-                <h3 className="text-sm font-medium">摘要</h3>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  {activeReport.result.summary}
-                </p>
-              </div>
+              {activeReport.status === 'PENDING' && (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-muted-foreground">
+                  分析报告正在生成中，请稍候刷新查看结果。
+                </div>
+              )}
 
-              {activeReport.result.highlights.length > 0 && (
+              {activeWarnings.length > 0 && (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-muted-foreground">
+                  {activeWarnings.join(' ')}
+                </div>
+              )}
+
+              {activeSummary && (
+                <div className="space-y-1">
+                  <h3 className="text-sm font-medium">摘要</h3>
+                  <p className="text-sm leading-relaxed text-muted-foreground">{activeSummary}</p>
+                </div>
+              )}
+
+              {activeHighlights.length > 0 && (
                 <div className="space-y-2">
                   <h3 className="text-sm font-medium">重要信息</h3>
-                  {activeReport.result.highlights.map((h, i) => (
+                  {activeHighlights.map((h, i) => (
                     <div key={i} className="rounded border bg-background p-3 text-sm">
                       <p className="font-medium">{h.title}</p>
                       <p className="mt-0.5 text-muted-foreground">{h.detail}</p>
@@ -378,10 +517,10 @@ export function AnalysesPage() {
                 </div>
               )}
 
-              {activeReport.result.todos.length > 0 && (
+              {activeTodos.length > 0 && (
                 <div className="space-y-2">
                   <h3 className="text-sm font-medium">待办线索</h3>
-                  {activeReport.result.todos.map((td, i) => (
+                  {activeTodos.map((td, i) => (
                     <div key={i} className="rounded border bg-background p-3 text-sm">
                       <p>{td.task}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
@@ -394,23 +533,32 @@ export function AnalysesPage() {
                 </div>
               )}
 
-              {activeReport.result.resources.length > 0 && (
+              {activeResources.length > 0 && (
                 <div className="space-y-2">
                   <h3 className="text-sm font-medium">链接与资源</h3>
-                  {activeReport.result.resources.map((r, i) => (
-                    <div key={i} className="rounded border bg-background p-3 text-sm">
-                      <a
-                        href={r.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="break-all font-mono text-xs text-primary underline"
-                      >
-                        {r.url}
-                      </a>
-                      <p className="mt-0.5 text-xs text-muted-foreground">{r.description}</p>
-                      {renderCitationButtons(r.messageIds)}
-                    </div>
-                  ))}
+                  {activeResources.map((r, i) => {
+                    const safeUrl = getSafeExternalUrl(r.url);
+                    return (
+                      <div key={i} className="rounded border bg-background p-3 text-sm">
+                        {safeUrl ? (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="break-all font-mono text-xs text-primary underline"
+                          >
+                            {r.url}
+                          </a>
+                        ) : (
+                          <span className="break-all font-mono text-xs text-muted-foreground">
+                            {r.url}
+                          </span>
+                        )}
+                        <p className="mt-0.5 text-xs text-muted-foreground">{r.description}</p>
+                        {renderCitationButtons(r.messageIds)}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -432,6 +580,40 @@ export function AnalysesPage() {
           )}
         </div>
       </div>
+
+      <Dialog
+        open={Boolean(pendingDeleteReport)}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) {
+            setPendingDeleteReport(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>确认删除分析报告</DialogTitle>
+            <DialogDescription>
+              确定要永久删除报告「{pendingDeleteReport?.title}」吗？此操作无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={deleteMutation.isPending}
+              onClick={() => setPendingDeleteReport(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteMutation.isPending || !pendingDeleteReport}
+              onClick={() => pendingDeleteReport && deleteMutation.mutate(pendingDeleteReport.id)}
+            >
+              {deleteMutation.isPending ? '删除中…' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

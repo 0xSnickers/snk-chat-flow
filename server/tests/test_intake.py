@@ -275,3 +275,84 @@ def test_owner_isolation_blocks_cross_user_access(client, auth_headers):
     assert Artifact.objects.filter(owner=other).count() == 0
     assert Conversation.objects.filter(owner=other).count() == 0
     assert ChatMessage.objects.filter(owner=other).count() == 0
+
+
+def test_zip_inspector_rejects_zero_compressed_size_non_empty_entry():
+    raw = bytearray(_make_zip({"payload.txt": b"hello world" * 100}))
+    # Zero out compressed_size (bytes 18..22 in local header and bytes 20..24 in central directory)
+    raw[18:22] = b"\x00\x00\x00\x00"
+    cd_idx = raw.find(b"PK\x01\x02")
+    raw[cd_idx + 20 : cd_idx + 24] = b"\x00\x00\x00\x00"
+    with pytest.raises(UnsafeArchiveError) as exc:
+        inspect_bytes(bytes(raw), "zero-comp.zip")
+    assert exc.value.code == "ARCHIVE_COMPRESSION_RATIO"
+
+
+@pytest.mark.django_db
+def test_inbox_reconcile_requires_admin_and_validates_import_id(
+    client, member_token, admin_token, tmp_path, settings
+):
+    settings.CHATFLOW_INBOX_DIR = tmp_path / "empty_inbox"
+    settings.CHATFLOW_INBOX_DIR.mkdir()
+
+    forbidden = client.post(
+        "/api/v1/chatflow/inbox/reconcile",
+        {},
+        format="json",
+        HTTP_AUTHORIZATION=f"Bearer {member_token}",
+    )
+    assert forbidden.status_code == 403
+
+    bad_uuid = client.post(
+        "/api/v1/chatflow/inbox/reconcile",
+        {"importId": "not-a-uuid"},
+        format="json",
+        HTTP_AUTHORIZATION=f"Bearer {admin_token}",
+    )
+    assert bad_uuid.status_code == 400
+    assert bad_uuid.json()["code"] == "VALIDATION_ERROR"
+
+    ok_resp = client.post(
+        "/api/v1/chatflow/inbox/reconcile",
+        {},
+        format="json",
+        HTTP_AUTHORIZATION=f"Bearer {admin_token}",
+    )
+    assert ok_resp.status_code == 200
+
+
+@pytest.mark.django_db
+def test_sse_accept_event_stream_and_last_event_id_header(client, auth_headers):
+    resp = client.get(
+        "/api/v1/chatflow/events",
+        HTTP_ACCEPT="text/event-stream",
+        HTTP_LAST_EVENT_ID="0",
+        **auth_headers,
+    )
+    assert resp.status_code == 200
+    assert resp["Content-Type"].startswith("text/event-stream")
+    body = b"".join(resp.streaming_content).decode("utf-8")
+    assert "retry: 3000" in body
+
+
+@pytest.mark.django_db
+def test_invalid_uuid_query_param_returns_400(client, auth_headers):
+    resp = client.get(
+        "/api/v1/chatflow/messages",
+        {"conversationId": "not-a-uuid"},
+        **auth_headers,
+    )
+    assert resp.status_code == 400
+    assert resp.json()["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.django_db
+def test_public_registration_disabled_returns_403(client, settings):
+    settings.ALLOW_PUBLIC_REGISTRATION = False
+    resp = client.post(
+        "/api/v1/auth/register",
+        {"name": "Blocked", "email": "blocked@example.com", "password": "password123"},
+        format="json",
+    )
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "REGISTRATION_DISABLED"

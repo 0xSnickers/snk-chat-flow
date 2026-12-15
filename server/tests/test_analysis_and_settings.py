@@ -160,3 +160,124 @@ def test_p2_analysis_end_to_end_consent_scope_citations_and_settings(
     assert purge.status_code == 200
     assert purge.json()["data"]["purged"] is True
     assert purge.json()["data"]["deletedCounts"]["messages"] == 4
+
+
+def test_pii_redaction_masks_formatted_phone_and_card_numbers():
+    raw = "国际电话 +86 138-0013-8000，卡号 6222 0212 3456 7890"
+    masked = redact_pii(raw)
+    assert "138-0013-8000" not in masked
+    assert "6222 0212 3456 7890" not in masked
+    assert "[REDACTED_PHONE]" in masked
+    assert "[REDACTED_CARD]" in masked
+
+
+def test_citation_validator_strips_javascript_and_invalid_urls():
+    raw_output = {
+        "summary": "summary",
+        "highlights": [],
+        "todos": [],
+        "resources": [
+            {"url": "javascript:alert(1)", "description": "xss", "messageIds": ["id-1"]},
+            {"url": "data:text/html,<h1>x</h1>", "description": "data", "messageIds": ["id-1"]},
+            {"url": "https://example.com/doc", "description": "valid", "messageIds": ["id-1"]},
+        ],
+        "warnings": [],
+    }
+    cleaned = _validate_and_filter_citations(raw_output, {"id-1"})
+    assert len(cleaned["resources"]) == 1
+    assert cleaned["resources"][0]["url"] == "https://example.com/doc"
+    assert any("Dropped 2 resource(s)" in w for w in cleaned["warnings"])
+
+
+@pytest.mark.django_db
+def test_strict_bool_consent_gate_and_pii_sender_pseudonymization(client, auth_headers):
+    from apps.intake.models import Artifact, ChatMessage, Conversation
+    from apps.intake.services.ai_analyzer import _run_local_extractive, preview_analysis_scope
+    from apps.users.models import User
+    from apps.users.seed import DEMO_USER
+
+    owner = User.objects.get(email=DEMO_USER["email"])
+    art = Artifact.objects.create(
+        owner=owner,
+        sha256="a" * 64,
+        original_filename="test.txt",
+        storage_path="/tmp/test.bin",
+    )
+    conv = Conversation.objects.create(owner=owner, title="PII Group", source_confirmed=True)
+    m1 = ChatMessage.objects.create(
+        owner=owner,
+        conversation=conv,
+        source_artifact=art,
+        source_path="chat.txt",
+        source_ordinal=1,
+        sender_name="Alice RealName",
+        content="决定：明天讨论项目进度",
+    )
+    m2 = ChatMessage.objects.create(
+        owner=owner,
+        conversation=conv,
+        source_artifact=art,
+        source_path="chat.txt",
+        source_ordinal=2,
+        sender_name="Bob RealName",
+        content="待办：跟进上线",
+    )
+
+    # Strict bool rejects string "false" instead of coercing to True
+    bad_consent = client.post(
+        "/api/v1/chatflow/analyses",
+        {"conversationId": str(conv.id), "consentConfirmed": "false"},
+        format="json",
+        **auth_headers,
+    )
+    assert bad_consent.status_code == 400
+    assert bad_consent.json()["code"] == "VALIDATION_ERROR"
+
+    # Invalid UUID in preview-scope returns 400
+    bad_scope = client.post(
+        "/api/v1/chatflow/analyses/preview-scope",
+        {"conversationId": "bad-uuid"},
+        format="json",
+        **auth_headers,
+    )
+    assert bad_scope.status_code == 400
+    assert bad_scope.json()["code"] == "VALIDATION_ERROR"
+
+    # Sender pseudonymization when mask_pii=True
+    scope = preview_analysis_scope([m1, m2], mask_pii=True)
+    assert [s["senderName"] for s in scope["samples"]] == ["Sender_1", "Sender_2"]
+    result, _ = _run_local_extractive([m1, m2], "daily_brief", "", mask_pii=True)
+    assert "Alice RealName" not in result["summary"]
+    assert "Bob RealName" not in result["summary"]
+    assert "Sender_1" in result["summary"]
+    assert "Sender_2" in result["summary"]
+
+
+@pytest.mark.django_db
+def test_settings_patch_strict_validation(client, auth_headers):
+    bad_tz = client.patch(
+        "/api/v1/chatflow/settings",
+        {"timezoneName": "Mars/Olympus_Mons"},
+        format="json",
+        **auth_headers,
+    )
+    assert bad_tz.status_code == 400
+    assert bad_tz.json()["code"] == "VALIDATION_ERROR"
+
+    bad_ret = client.patch(
+        "/api/v1/chatflow/settings",
+        {"retentionDays": True},
+        format="json",
+        **auth_headers,
+    )
+    assert bad_ret.status_code == 400
+    assert bad_ret.json()["code"] == "VALIDATION_ERROR"
+
+    bad_bool = client.patch(
+        "/api/v1/chatflow/settings",
+        {"defaultMaskPii": "false"},
+        format="json",
+        **auth_headers,
+    )
+    assert bad_bool.status_code == 400
+    assert bad_bool.json()["code"] == "VALIDATION_ERROR"

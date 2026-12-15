@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Download, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { getErrorMessage } from '@/core/http/apiError';
 import {
   downloadArchiveExport,
   listConversations,
@@ -47,7 +48,7 @@ export function ArchivePage() {
         query: appliedQuery || undefined,
       });
     } catch (err) {
-      setExportError((err as Error).message);
+      setExportError(getErrorMessage(err, '导出失败，请稍后重试'));
     }
   };
 
@@ -115,7 +116,14 @@ export function ArchivePage() {
             </div>
           </div>
 
-          {exportError && <p className="text-xs text-destructive">导出失败：{exportError}</p>}
+          {exportError && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+            >
+              导出失败：{exportError}
+            </div>
+          )}
 
           <div className="rounded-lg border bg-card p-4 space-y-2">
             {messagesQuery.isLoading ? (

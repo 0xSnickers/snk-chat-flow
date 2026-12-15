@@ -18,8 +18,16 @@ class AppError(Exception):
         self.code, self.message, self.status, self.details = code, message, status, details
 
     @classmethod
+    def bad_request(cls, code: str, message: str, details=None) -> "AppError":
+        return cls(code, message, 400, details)
+
+    @classmethod
     def unauthorized(cls, message: str = "Authentication required") -> "AppError":
         return cls("UNAUTHORIZED", message, 401)
+
+    @classmethod
+    def forbidden(cls, code: str, message: str) -> "AppError":
+        return cls(code, message, 403)
 
     @classmethod
     def not_found(cls, code: str, message: str) -> "AppError":

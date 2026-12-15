@@ -65,6 +65,43 @@ export function normalizeApiError(error: unknown): AppApiError {
   return new AppApiError('Unknown API error', { details: error });
 }
 
+/**
+ * 归一化 responseType: 'blob' 的失败响应。
+ * Axios 在 blob 模式下会把服务端返回的 JSON 错误体塞进 Blob，这里将其异步读取并解析为 AppApiError。
+ */
+export async function normalizeBlobApiError(error: unknown): Promise<AppApiError> {
+  const normalized = normalizeApiError(error);
+  const blobCandidate =
+    normalized.details instanceof Blob
+      ? normalized.details
+      : isAxiosError(error) && error.response?.data instanceof Blob
+        ? error.response.data
+        : isAxiosError(normalized.cause) && normalized.cause.response?.data instanceof Blob
+          ? normalized.cause.response.data
+          : null;
+
+  if (!blobCandidate) {
+    return normalized;
+  }
+
+  try {
+    const text = await blobCandidate.text();
+    const parsed = JSON.parse(text) as { code?: number | string; message?: string };
+    if (parsed && typeof parsed === 'object' && (parsed.message || parsed.code !== undefined)) {
+      return new AppApiError(parsed.message ?? normalized.message, {
+        code: parsed.code ?? normalized.code,
+        status: normalized.status,
+        details: parsed,
+        cause: error,
+      });
+    }
+  } catch {
+    // 响应体不是有效 JSON，保留原有错误信息。
+  }
+
+  return normalized;
+}
+
 /** 从任意错误中提取可展示给用户的文案。 */
 export function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message) {

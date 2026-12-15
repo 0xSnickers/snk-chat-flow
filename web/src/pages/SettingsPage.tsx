@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Save, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { getErrorMessage } from '@/core/http/apiError';
 import {
   getUserSettings,
   purgeAllUserData,
@@ -32,19 +33,33 @@ export function SettingsPage() {
 
   const current = settingsQuery.data;
   const [timezoneName, setTimezoneName] = useState<string | null>(null);
-  const [retentionDays, setRetentionDays] = useState<number | null>(null);
+  const [retentionDaysDraft, setRetentionDaysDraft] = useState<string | null>(null);
   const [defaultMaskPii, setDefaultMaskPii] = useState<boolean | null>(null);
   const [confirmText, setConfirmText] = useState('');
   const [saveMessage, setSaveMessage] = useState('');
 
+  const effectiveTz = timezoneName ?? current?.timezoneName ?? 'Asia/Shanghai';
+  const effectiveRetentionInput = retentionDaysDraft ?? String(current?.retentionDays ?? 90);
+  const effectiveMask = defaultMaskPii ?? current?.defaultMaskPii ?? true;
+
+  const parsedRetention = Number(effectiveRetentionInput);
+  const isRetentionValid =
+    effectiveRetentionInput.trim() !== '' &&
+    Number.isInteger(parsedRetention) &&
+    parsedRetention >= 1 &&
+    parsedRetention <= 3650;
+
   const saveMutation = useMutation({
     mutationFn: () =>
       updateUserSettings({
-        timezoneName: timezoneName ?? current?.timezoneName ?? 'Asia/Shanghai',
-        retentionDays: retentionDays ?? current?.retentionDays ?? 90,
-        defaultMaskPii: defaultMaskPii ?? current?.defaultMaskPii ?? true,
+        timezoneName: effectiveTz,
+        retentionDays: isRetentionValid ? parsedRetention : (current?.retentionDays ?? 90),
+        defaultMaskPii: effectiveMask,
       }),
     onSuccess: () => {
+      setTimezoneName(null);
+      setRetentionDaysDraft(null);
+      setDefaultMaskPii(null);
       setSaveMessage('设置已保存。');
       queryClient.invalidateQueries({ queryKey: ['chatflow', 'settings'] });
     },
@@ -57,10 +72,6 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['chatflow'] });
     },
   });
-
-  const effectiveTz = timezoneName ?? current?.timezoneName ?? 'Asia/Shanghai';
-  const effectiveRetention = retentionDays ?? current?.retentionDays ?? 90;
-  const effectiveMask = defaultMaskPii ?? current?.defaultMaskPii ?? true;
 
   return (
     <div className="space-y-6">
@@ -76,7 +87,10 @@ export function SettingsPage() {
             <label className="text-xs text-muted-foreground">日期查询时区</label>
             <select
               value={effectiveTz}
-              onChange={(e) => setTimezoneName(e.target.value)}
+              onChange={(e) => {
+                setTimezoneName(e.target.value);
+                setSaveMessage('');
+              }}
               className="w-full rounded-md border bg-background px-3 py-2 text-sm"
             >
               {COMMON_TIMEZONES.map((tz) => (
@@ -93,22 +107,43 @@ export function SettingsPage() {
               type="number"
               min={1}
               max={3650}
-              value={effectiveRetention}
-              onChange={(e) => setRetentionDays(Number(e.target.value) || 90)}
+              value={effectiveRetentionInput}
+              onChange={(e) => {
+                setRetentionDaysDraft(e.target.value);
+                setSaveMessage('');
+              }}
             />
+            {!isRetentionValid && (
+              <p className="text-xs text-destructive">请输入 1 到 3650 之间的整数天数。</p>
+            )}
           </div>
 
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
               checked={effectiveMask}
-              onChange={(e) => setDefaultMaskPii(e.target.checked)}
+              onChange={(e) => {
+                setDefaultMaskPii(e.target.checked);
+                setSaveMessage('');
+              }}
             />
             <span>AI 分析默认开启 PII 脱敏</span>
           </label>
 
+          {saveMutation.isError && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+            >
+              保存设置失败：{getErrorMessage(saveMutation.error, '请稍后重试')}
+            </div>
+          )}
+
           <div className="flex items-center gap-3">
-            <Button disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+            <Button
+              disabled={saveMutation.isPending || !isRetentionValid}
+              onClick={() => saveMutation.mutate()}
+            >
               <Save className="mr-2 h-4 w-4" />
               {saveMutation.isPending ? '保存中…' : '保存设置'}
             </Button>
@@ -118,7 +153,16 @@ export function SettingsPage() {
 
         <div className="rounded-lg border bg-card p-5 space-y-3 text-sm">
           <h2 className="font-medium">服务端运行时状态</h2>
-          {current ? (
+          {settingsQuery.isLoading ? (
+            <p className="text-muted-foreground">正在加载服务端状态…</p>
+          ) : settingsQuery.isError ? (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+            >
+              加载服务端状态失败：{getErrorMessage(settingsQuery.error, '请稍后重试')}
+            </div>
+          ) : current ? (
             <dl className="grid grid-cols-2 gap-y-2">
               <dt className="text-muted-foreground">AI 供应商</dt>
               <dd className="font-mono">{current.ai.provider}</dd>
@@ -134,7 +178,7 @@ export function SettingsPage() {
               <dd>{current.receiver.publicUploadEnabled ? '已开启' : '已禁用（安全默认）'}</dd>
             </dl>
           ) : (
-            <p className="text-muted-foreground">正在加载服务端状态…</p>
+            <p className="text-muted-foreground">暂无服务端状态数据。</p>
           )}
         </div>
       </div>
@@ -161,6 +205,14 @@ export function SettingsPage() {
             {purgeMutation.isPending ? '清理中…' : '永久清除数据'}
           </Button>
         </div>
+        {purgeMutation.isError && (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+          >
+            清除数据失败：{getErrorMessage(purgeMutation.error, '请稍后重试')}
+          </div>
+        )}
         {purgeMutation.isSuccess && (
           <p className="text-xs text-emerald-600">
             已完成清理（消息 {purgeMutation.data.deletedCounts.messages} 条，原件{' '}
